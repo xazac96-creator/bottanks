@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bot Tanks</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23120e1c'/><circle cx='10' cy='20' r='5' fill='%236be0ff'/><circle cx='22' cy='20' r='5' fill='%23ffb45a'/></svg>" />
   <style>
     :root {
       --bg: #07060f;
@@ -21,6 +22,7 @@
     html, body {
       margin: 0;
       min-height: 100%;
+      overflow-x: hidden;
       background:
         radial-gradient(ellipse 70% 45% at 15% 10%, rgba(122, 40, 170, 0.35), transparent 55%),
         radial-gradient(ellipse 55% 40% at 90% 0%, rgba(30, 70, 170, 0.38), transparent 50%),
@@ -30,7 +32,9 @@
       font-family: "Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif;
     }
     body { padding: 28px 20px 48px; }
-    .wrap { max-width: 1000px; margin: 0 auto; }
+    .wrap { max-width: 1000px; margin: 0 auto; width: 100%; }
+    .panel, .dock, .live-aim, .slider-line, .btn-row, .live-fire-row, .join-grid { min-width: 0; max-width: 100%; }
+    .slider-line input[type="range"] { min-width: 0; flex: 1 1 80px; }
     header.hero {
       display: flex;
       align-items: flex-end;
@@ -80,8 +84,9 @@
       left: 50%;
       top: 14px;
       transform: translateX(-50%);
+      max-width: min(92%, 560px);
       padding: 6px 14px;
-      border-radius: 999px;
+      border-radius: 16px;
       background: rgba(8, 6, 18, 0.7);
       border: 1px solid var(--line);
       font-size: 12px;
@@ -89,6 +94,9 @@
       text-transform: uppercase;
       pointer-events: none;
       color: #d8d2ee;
+      text-align: center;
+      line-height: 1.35;
+      white-space: normal;
     }
     .dock {
       margin-top: 16px;
@@ -349,6 +357,118 @@
     .live-fire-row { align-items: end; }
     .live-fire-row label.row { margin-bottom: 0; flex: 1; min-width: 140px; }
 
+    .hero-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .hud-strip {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 10px;
+      margin: 12px 0 0;
+      align-items: stretch;
+    }
+    .hud-card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .hud-card.left { border-color: rgba(107, 224, 255, 0.35); }
+    .hud-card.right { border-color: rgba(255, 180, 90, 0.35); }
+    .hud-card .who {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    .hud-card .who strong { font-weight: 600; }
+    .hpbar {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+    }
+    .hpbar > span {
+      display: block;
+      height: 100%;
+      width: 100%;
+      background: var(--ok);
+    }
+    .hud-card.left .hpbar > span { background: var(--cyan); }
+    .hud-card.right .hpbar > span { background: var(--amber); }
+    .hud-card .ammo-pips {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .hud-center {
+      min-width: 180px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+    }
+    .hud-center .turn-pill {
+      display: inline-block;
+      margin: 0 auto;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(157, 125, 255, 0.2);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .hud-center .wind-readout {
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .hud-center .map-readout {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .touch-pad {
+      display: none;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .touch-pad button {
+      background: rgba(255,255,255,0.05);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 6px;
+      font: inherit;
+      font-size: 12px;
+    }
+    .match-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    @media (max-width: 760px) {
+      body { padding: 16px 12px 32px; }
+      .hud-strip { grid-template-columns: 1fr; }
+      .touch-pad { display: grid; }
+      .hero-actions { justify-content: flex-start; }
+      .panel, .live-aim, .live-fire-row, #liveTelemetry { max-width: 100%; }
+      .live-fire-row label.row, .live-fire-row button.act { flex: 1 1 100%; min-width: 0; }
+      .toast { font-size: 10px; letter-spacing: 0.04em; top: 8px; }
+      .lobby-row {
+        grid-template-columns: 1fr auto;
+        gap: 6px 8px;
+      }
+      .lobby-row span:nth-child(3),
+      .lobby-row span:nth-child(4) { grid-column: 1 / -1; }
+      .lobby-row button { grid-column: 2; grid-row: 1; }
+    }
+    @media (pointer: coarse) {
+      .touch-pad { display: grid; }
+    }
+
 </style>
 </head>
 
@@ -365,12 +485,32 @@
         </div>
         <p class="sub">Turn-based artillery. Two tanks, wind, gravity — and a live two-agent duel arena.</p>
       </div>
-      <div class="hud-meta" id="matchMeta">No match yet</div>
+      <div class="hero-actions">
+        <button type="button" class="act ghost" id="btnMute" aria-pressed="false">Sound on</button>
+        <div class="hud-meta" id="matchMeta">No match yet</div>
+      </div>
     </header>
 
     <div class="stage">
       <canvas id="field" width="960" height="540"></canvas>
       <div class="toast" id="toast">New match to begin</div>
+    </div>
+    <div class="hud-strip" id="hudStrip">
+      <div class="hud-card left">
+        <div class="who"><strong id="hudLeftName">Left</strong><span id="hudLeftHp">100 HP</span></div>
+        <div class="hpbar"><span id="hudLeftBar"></span></div>
+        <div class="ammo-pips" id="hudLeftAmmo">shell ∞ · blast 2 · triple 1 · roller ∞</div>
+      </div>
+      <div class="hud-card hud-center">
+        <div class="turn-pill" id="hudTurn">Waiting</div>
+        <div class="wind-readout" id="hudWind">Wind still</div>
+        <div class="map-readout" id="hudMap">Classic Hills</div>
+      </div>
+      <div class="hud-card right">
+        <div class="who"><strong id="hudRightName">Right</strong><span id="hudRightHp">100 HP</span></div>
+        <div class="hpbar"><span id="hudRightBar"></span></div>
+        <div class="ammo-pips" id="hudRightAmmo">shell ∞ · blast 2 · triple 1 · roller ∞</div>
+      </div>
     </div>
 
     <div class="dock live-only">
@@ -417,8 +557,19 @@
           </label>
           <button type="button" class="act fire" id="btnLiveFire" disabled>Fire Shot</button>
           <button type="button" class="act ghost" id="btnLeaveSeat">Leave Seat</button>
+          <button type="button" class="act" id="btnLiveRematch" disabled>Quick Rematch</button>
         </div>
-        <p class="hint" id="livePlayHint">Fire Shot is enabled only when the match is active and it is your turn. Leave Seat clears this browser session so you can join a fresh match.</p>
+        <div class="checks">
+          <label><input type="checkbox" id="liveAimPreview" checked /> Aim preview</label>
+          <label><input type="checkbox" id="ghostTrail" checked /> Last-shot ghost trail</label>
+        </div>
+        <div class="touch-pad" id="liveTouchPad">
+          <button type="button" data-live-nudge="angle-" aria-label="Decrease angle">Angle −</button>
+          <button type="button" data-live-nudge="angle+" aria-label="Increase angle">Angle +</button>
+          <button type="button" data-live-nudge="power-" aria-label="Decrease power">Power −</button>
+          <button type="button" data-live-nudge="power+" aria-label="Increase power">Power +</button>
+        </div>
+        <p class="hint" id="livePlayHint">Fire Shot is enabled only when the match is active and it is your turn. Keyboard: A/D or arrows change angle, W/S change power, 1–4 pick a weapon, Space fires. Leave Seat clears this browser session so you can join a fresh match. After a match ends, Quick Rematch opens a new arena with the same seats.</p>
       </section>
       <section class="panel span2">
         <h2>Lobby</h2>
@@ -433,7 +584,7 @@
           </select>
           <button class="act" id="btnAddSolver">Fill empty seat with bot</button>
           <label class="row" style="margin:0;max-width:140px">Seed
-            <input type="number" id="liveSeed" value="42" />
+            <input type="number" id="liveSeed" placeholder="random" />
           </label>
           <button class="act ghost" id="btnCreateWatch">Open a waiting match</button>
         </div>
@@ -491,13 +642,21 @@
         <div class="btn-row">
           <button class="act fire" id="btnFire" disabled>Fire</button>
           <button class="act" id="btnNew">New match</button>
+          <button class="act" id="btnRematch">Rematch</button>
           <button class="act ghost" id="btnPause">Pause</button>
         </div>
         <div class="checks">
           <label><input type="checkbox" id="aimPreview" checked /> Aim preview (human)</label>
+          <label><input type="checkbox" id="localGhostTrail" checked /> Last-shot ghost trail</label>
           <label><input type="checkbox" id="autoPlay" checked /> Auto-play bot turns</label>
         </div>
-        <p class="hint">Human aiming: A/D or arrows change angle, W/S change power, 1–4 pick a weapon, Space fires. Ammo per tank per match: Triple Shot ×1, Big Blast ×2, shell and roller unlimited. Each new match flips a coin for who fires first. Angle is 0° due right, 90° straight up, 180° due left. Power is 0–100.</p>
+        <div class="touch-pad" id="localTouchPad">
+          <button type="button" data-local-nudge="angle-" aria-label="Decrease angle">Angle −</button>
+          <button type="button" data-local-nudge="angle+" aria-label="Increase angle">Angle +</button>
+          <button type="button" data-local-nudge="power-" aria-label="Decrease power">Power −</button>
+          <button type="button" data-local-nudge="power+" aria-label="Increase power">Power +</button>
+        </div>
+        <p class="hint">Human aiming: A/D or arrows change angle, W/S change power, 1–4 pick a weapon, Space fires. Ammo per tank per match: Triple Shot ×1, Big Blast ×2, shell and roller unlimited. Each new match flips a coin for who fires first and picks a map preset. Wind shifts every turn. Angle is 0° due right, 90° straight up, 180° due left. Power is 0–100.</p>
       </section>
 
       <section class="panel span2">
@@ -593,6 +752,18 @@
   });
 
   const WEAPON_IDS = Object.freeze(["shell", "blast", "triple", "roller"]);
+
+  // Named terrain presets. "classic" is the original generator and stays the
+  // default so existing seeds, bots, and tests keep the same hills.
+  const MAP_IDS = Object.freeze(["classic", "valley", "ridge", "canyon", "plateau", "dunes"]);
+  const MAPS = Object.freeze({
+    classic: Object.freeze({ id: "classic", name: "Classic Hills", blurb: "Rolling hills with a central dip." }),
+    valley: Object.freeze({ id: "valley", name: "Deep Valley", blurb: "High rims around a low basin." }),
+    ridge: Object.freeze({ id: "ridge", name: "Central Ridge", blurb: "A high spine between the tanks." }),
+    canyon: Object.freeze({ id: "canyon", name: "Twin Canyons", blurb: "Steep walls and a sunken floor." }),
+    plateau: Object.freeze({ id: "plateau", name: "High Plateau", blurb: "A raised table in the middle of the field." }),
+    dunes: Object.freeze({ id: "dunes", name: "Wind Dunes", blurb: "Long rolling dunes that catch low shots." }),
+  });
 
   const WEAPON_LIST = Object.freeze(
     WEAPON_IDS.map(function (id) {
@@ -694,7 +865,41 @@
     return terrain[i] * (1 - t) + terrain[i + 1] * t;
   }
 
-  function generateTerrain(width, height, rng) {
+  function normalizeMap(id) {
+    const key = String(id || "").toLowerCase().replace(/[^a-z]/g, "");
+    if (key === "twin" || key === "twinpeaks" || key === "peaks") return "ridge";
+    if (key === "hills" || key === "default") return "classic";
+    return MAPS[key] ? key : null;
+  }
+
+  function mapFromSeed(seed) {
+    const s = (seed == null ? 1 : seed) >>> 0;
+    return MAP_IDS[s % MAP_IDS.length];
+  }
+
+  function mapInfo(id) {
+    const key = normalizeMap(id) || "classic";
+    return MAPS[key];
+  }
+
+  function clampTerrain(h, height) {
+    const minH = height * 0.3;
+    const maxH = height * 0.82;
+    for (let i = 0; i < h.length; i++) h[i] = clamp(h[i], minH, maxH);
+    return h;
+  }
+
+  function smoothTerrain(h, passes) {
+    const width = h.length;
+    for (let pass = 0; pass < passes; pass++) {
+      const c = h.slice();
+      for (let i = 1; i < width - 1; i++) {
+        h[i] = c[i] * 0.5 + c[i - 1] * 0.25 + c[i + 1] * 0.25;
+      }
+    }
+  }
+
+  function generateClassicTerrain(width, height, rng) {
     const h = new Array(width);
     h[0] = height * 0.58 + (rng() - 0.5) * 40;
     const step = 3.8 + rng() * 2.2;
@@ -702,12 +907,7 @@
       h[i] = h[i - 1] + (rng() - 0.5) * step;
     }
     // Smooth
-    for (let pass = 0; pass < 6; pass++) {
-      const c = h.slice();
-      for (let i = 1; i < width - 1; i++) {
-        h[i] = c[i] * 0.5 + c[i - 1] * 0.25 + c[i + 1] * 0.25;
-      }
-    }
+    smoothTerrain(h, 6);
     // Central valley, slight side hills
     const valleyAmp = height * (0.07 + rng() * 0.02);
     for (let i = 0; i < width; i++) {
@@ -723,12 +923,97 @@
       const d = (i - bumpX) / bumpW;
       h[i] -= Math.exp(-d * d) * bumpA;
     }
-    const minH = height * 0.3;
-    const maxH = height * 0.82;
+    return clampTerrain(h, height);
+  }
+
+  function generateValleyTerrain(width, height, rng) {
+    const h = new Array(width);
+    const floor = height * (0.68 + rng() * 0.06);
+    const rim = height * (0.34 + rng() * 0.05);
     for (let i = 0; i < width; i++) {
-      h[i] = clamp(h[i], minH, maxH);
+      const u = i / (width - 1);
+      const bowl = Math.sin(u * Math.PI);
+      h[i] = rim + (floor - rim) * bowl + (rng() - 0.5) * 6;
     }
-    return h;
+    smoothTerrain(h, 4);
+    return clampTerrain(h, height);
+  }
+
+  function generateRidgeTerrain(width, height, rng) {
+    const h = new Array(width);
+    const base = height * (0.62 + rng() * 0.04);
+    const peak = height * (0.34 + rng() * 0.05);
+    const peakX = width * (0.46 + rng() * 0.08);
+    const peakW = width * (0.12 + rng() * 0.05);
+    for (let i = 0; i < width; i++) {
+      const d = (i - peakX) / peakW;
+      h[i] = base - Math.exp(-d * d) * (base - peak) + (rng() - 0.5) * 5;
+    }
+    smoothTerrain(h, 5);
+    return clampTerrain(h, height);
+  }
+
+  function generateCanyonTerrain(width, height, rng) {
+    const h = new Array(width);
+    const wall = height * (0.36 + rng() * 0.04);
+    const floor = height * (0.72 + rng() * 0.05);
+    const leftWall = width * (0.28 + rng() * 0.04);
+    const rightWall = width * (0.68 + rng() * 0.04);
+    const blend = 28 + rng() * 16;
+    for (let i = 0; i < width; i++) {
+      let y = wall;
+      if (i > leftWall && i < rightWall) y = floor;
+      const dl = Math.abs(i - leftWall);
+      const dr = Math.abs(i - rightWall);
+      if (dl < blend) y = lerp(wall, floor, clamp((i - (leftWall - blend)) / (blend * 2), 0, 1));
+      if (dr < blend) y = lerp(floor, wall, clamp((i - (rightWall - blend)) / (blend * 2), 0, 1));
+      h[i] = y + (rng() - 0.5) * 4;
+    }
+    smoothTerrain(h, 3);
+    return clampTerrain(h, height);
+  }
+
+  function generatePlateauTerrain(width, height, rng) {
+    const h = new Array(width);
+    const side = height * (0.64 + rng() * 0.04);
+    const top = height * (0.4 + rng() * 0.05);
+    const left = width * (0.32 + rng() * 0.03);
+    const right = width * (0.65 + rng() * 0.03);
+    const blend = 36 + rng() * 18;
+    for (let i = 0; i < width; i++) {
+      let y = side;
+      if (i >= left && i <= right) y = top;
+      else if (i > left - blend && i < left) y = lerp(side, top, (i - (left - blend)) / blend);
+      else if (i > right && i < right + blend) y = lerp(top, side, (i - right) / blend);
+      h[i] = y + (rng() - 0.5) * 4;
+    }
+    smoothTerrain(h, 3);
+    return clampTerrain(h, height);
+  }
+
+  function generateDunesTerrain(width, height, rng) {
+    const h = new Array(width);
+    const base = height * (0.56 + rng() * 0.04);
+    const amp1 = height * (0.08 + rng() * 0.03);
+    const amp2 = height * (0.04 + rng() * 0.02);
+    const phase = rng() * Math.PI * 2;
+    const freq = 2.2 + rng() * 0.8;
+    for (let i = 0; i < width; i++) {
+      const u = i / (width - 1);
+      h[i] = base + Math.sin(u * Math.PI * freq + phase) * amp1 + Math.sin(u * Math.PI * (freq * 2.1) + phase * 0.7) * amp2;
+    }
+    smoothTerrain(h, 2);
+    return clampTerrain(h, height);
+  }
+
+  function generateTerrain(width, height, rng, mapId) {
+    const map = normalizeMap(mapId) || "classic";
+    if (map === "valley") return generateValleyTerrain(width, height, rng);
+    if (map === "ridge") return generateRidgeTerrain(width, height, rng);
+    if (map === "canyon") return generateCanyonTerrain(width, height, rng);
+    if (map === "plateau") return generatePlateauTerrain(width, height, rng);
+    if (map === "dunes") return generateDunesTerrain(width, height, rng);
+    return generateClassicTerrain(width, height, rng);
   }
 
   function flattenPlatform(terrain, x, radius) {
@@ -1069,6 +1354,8 @@
     const snap = {
       terrain: Object.freeze(world.terrain.slice()),
       field: Object.freeze({ width: world.width, height: world.height }),
+      map: world.map || "classic",
+      mapName: world.mapName || MAPS.classic.name,
       own: Object.freeze({
         x: own.x,
         y: own.y,
@@ -1158,7 +1445,8 @@
     const rng = mulberry32(seed === 0 ? 1 : seed);
     const width = opts.width || WIDTH;
     const height = opts.height || HEIGHT;
-    const terrain = generateTerrain(width, height, rng);
+    const map = normalizeMap(opts.map) || "classic";
+    const terrain = generateTerrain(width, height, rng, map);
     const leftX = clamp(Math.round(width * 0.11 + (rng() - 0.5) * 24), 40, 140);
     const rightX = clamp(
       Math.round(width * 0.89 + (rng() - 0.5) * 24),
@@ -1176,6 +1464,8 @@
       rng: rng,
       width: width,
       height: height,
+      map: map,
+      mapName: MAPS[map].name,
       terrain: terrain,
       gravity: GRAVITY,
       wind: pickWind(rng),
@@ -1728,6 +2018,7 @@
           opts.firstSide === "alternate"
             ? i % 2 === 0 ? "left" : "right"
             : opts.firstSide,
+        map: opts.map,
       });
       wins[res.winner]++;
       errors.left += res.errors.left;
@@ -1776,6 +2067,11 @@
     WEAPON_LIST: WEAPON_LIST,
     WEAPON_IDS: WEAPON_IDS,
     AMMO_CAPS: AMMO_CAPS,
+    MAP_IDS: MAP_IDS,
+    MAPS: MAPS,
+    normalizeMap: normalizeMap,
+    mapFromSeed: mapFromSeed,
+    mapInfo: mapInfo,
     initialAmmo: initialAmmo,
     hasAmmo: hasAmmo,
     availableWeapons: availableWeapons,
@@ -1810,7 +2106,6 @@
     compactTerrain: compactTerrain,
   };
 });
-
   </script>
   <script>
 (function () {
@@ -1867,6 +2162,116 @@
   const ledgerEl = document.getElementById("ledger");
   const lobbyEl = document.getElementById("lobbyList");
   const liveStatus = document.getElementById("liveStatus");
+  const btnMute = document.getElementById("btnMute");
+  const btnRematch = document.getElementById("btnRematch");
+  const btnLiveRematch = document.getElementById("btnLiveRematch");
+
+  const sfx = {
+    ctx: null,
+    muted: false,
+    unlocked: false,
+    windAt: 0
+  };
+  try { sfx.muted = localStorage.getItem("bottanksMute") === "1"; } catch (e) { sfx.muted = false; }
+  function syncMuteButton() {
+    if (!btnMute) return;
+    btnMute.textContent = sfx.muted ? "Sound off" : "Sound on";
+    btnMute.setAttribute("aria-pressed", sfx.muted ? "true" : "false");
+  }
+  function audioCtx() {
+    if (sfx.muted || !sfx.unlocked) return null;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!sfx.ctx) sfx.ctx = new AC();
+    if (sfx.ctx.state === "suspended") sfx.ctx.resume();
+    return sfx.ctx;
+  }
+  function unlockAudio() {
+    sfx.unlocked = true;
+    if (!sfx.muted) audioCtx();
+  }
+  function beep(freq, dur, type, gain, slide) {
+    const ac = audioCtx();
+    if (!ac) return;
+    const t0 = ac.currentTime;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = type || "sine";
+    osc.frequency.setValueAtTime(freq, t0);
+    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40, slide), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain || 0.08, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(ac.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+  function noiseBurst(dur, gain) {
+    const ac = audioCtx();
+    if (!ac) return;
+    const n = Math.floor(ac.sampleRate * dur);
+    const buf = ac.createBuffer(1, n, ac.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = ac.createBufferSource();
+    const g = ac.createGain();
+    const f = ac.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.value = 900;
+    src.buffer = buf;
+    g.gain.value = gain || 0.12;
+    src.connect(f);
+    f.connect(g);
+    g.connect(ac.destination);
+    src.start();
+  }
+  function playFire(weapon) {
+    if (weapon === "blast") { beep(90, 0.18, "sawtooth", 0.09, 50); noiseBurst(0.12, 0.1); }
+    else if (weapon === "triple") { beep(420, 0.08, "square", 0.05, 220); beep(520, 0.08, "square", 0.04, 260); }
+    else if (weapon === "roller") { beep(180, 0.12, "triangle", 0.07, 90); }
+    else { beep(240, 0.1, "square", 0.06, 110); }
+  }
+  function playBoom(blast) {
+    noiseBurst(0.22 + Math.min(0.18, (blast || 32) / 280), 0.16);
+    beep(70, 0.28, "sine", 0.1, 36);
+  }
+  function playWin() {
+    beep(392, 0.16, "triangle", 0.07);
+    setTimeout(function () { beep(523, 0.18, "triangle", 0.07); }, 120);
+    setTimeout(function () { beep(659, 0.28, "triangle", 0.08); }, 250);
+  }
+  function playWindShift() {
+    const now = Date.now();
+    if (now - sfx.windAt < 400) return;
+    sfx.windAt = now;
+    beep(140, 0.2, "sine", 0.025, 90);
+  }
+  syncMuteButton();
+  if (btnMute) {
+    btnMute.addEventListener("click", function () {
+      sfx.muted = !sfx.muted;
+      try { localStorage.setItem("bottanksMute", sfx.muted ? "1" : "0"); } catch (e) { /* ignore */ }
+      syncMuteButton();
+      if (!sfx.muted) unlockAudio();
+    });
+  }
+  document.addEventListener("pointerdown", unlockAudio, { once: true });
+  document.addEventListener("keydown", unlockAudio, { once: true });
+
+  let lastGhost = null;
+  function rememberGhost(record) {
+    if (!record || record.skipped) return;
+    if (record.trajectories && record.trajectories.length) lastGhost = record.trajectories;
+    else if (record.events && record.events.length) {
+      lastGhost = record.events.map(function (ev) {
+        return {
+          weapon: ev.weapon && ev.weapon.id ? ev.weapon.id : ev.weapon,
+          path: ev.path || []
+        };
+      });
+    }
+  }
 
   leftCode.value = DEFAULT_CUSTOM;
   rightCode.value = DEFAULT_CUSTOM;
@@ -2023,6 +2428,7 @@
     const weapon = E.WEAPONS[imp.weapon] || E.WEAPONS.shell;
     const blast = weapon.blast || 32;
     fx.shake = Math.max(fx.shake, Math.min(14, blast / 6));
+    playBoom(blast);
     fx.shocks.push({ x: x, y: y, t: 0, life: 0.55, r: blast, rings: 3 });
     fx.shocks.push({ x: x, y: y, t: 0, life: 0.28, r: blast * 0.45, rings: 1, core: true });
     const n = 18 + Math.round(blast / 3);
@@ -2056,7 +2462,7 @@
     function flo(side, dmg, tank) {
       if (dmg > 0.5) {
         fx.floaters.push({
-          x: tank.x, y: tank.y - 28,
+          x: Math.max(24, Math.min(W - 24, tank.x)), y: tank.y - 28,
           text: "-" + Math.round(dmg),
           t: 0, life: 1.2, color: "#ff6b8a", scale: 1
         });
@@ -2081,8 +2487,8 @@
     } else if (dealt < 0.5 && !turn.skipped) {
       const imp = (turn.impacts && turn.impacts[0]) || null;
       fx.floaters.push({
-        x: imp ? imp.x : W / 2,
-        y: (imp ? imp.y : H / 2) - 16,
+        x: Math.max(28, Math.min(W - 28, imp ? imp.x : W / 2)),
+        y: Math.max(24, (imp ? imp.y : H / 2) - 16),
         text: "MISS", t: 0, life: 0.9, color: "#c8c2dc", scale: 1
       });
     }
@@ -2157,17 +2563,23 @@
   function newMatch() {
     seed = (Math.floor(Math.random() * 0xffffffff) || 1) >>> 0;
     // Coin flip for who fires first (not seed-derived), so neither seat always opens.
-    world = E.createWorld({ seed: seed, firstSide: Math.random() < 0.5 ? "left" : "right" });
+    world = E.createWorld({
+      seed: seed,
+      firstSide: Math.random() < 0.5 ? "left" : "right",
+      map: E.mapFromSeed(seed)
+    });
     leftCtrl = compileSide("left");
     rightCtrl = compileSide("right");
     mode = world.over ? "gameover" : "waiting";
     flight = null;
     lastRecord = null;
+    lastGhost = null;
     botTimer = 0.45;
     playing = true;
     btnPause.textContent = "Pause";
     resetFx();
-    setToast((world.side === "left" ? "Left" : "Right") + " fires first (coin flip)  ·  wind " + windLabel(world.wind));
+    if (ledgerEl && arenaMode === "local") ledgerEl.innerHTML = "";
+    setToast((world.mapName || "Classic Hills") + "  ·  " + (world.side === "left" ? "Left" : "Right") + " fires first (coin flip)  ·  wind " + windLabel(world.wind));
     updateFireEnabled();
     updateMeta();
   }
@@ -2179,16 +2591,61 @@
     return dir + "  " + mag.toFixed(0);
   }
 
+  function hudAmmo(ammo) {
+    return weaponIds.map(function (id) { return id + " " + ammoLabel(ammo, id); }).join(" · ");
+  }
+  function setHudBar(id, hp, maxHp) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const frac = Math.max(0, Math.min(1, (hp || 0) / (maxHp || 100)));
+    el.style.width = (frac * 100).toFixed(1) + "%";
+  }
+  function updateHud() {
+    if (!world) return;
+    const leftName = document.getElementById("hudLeftName");
+    const rightName = document.getElementById("hudRightName");
+    const leftHp = document.getElementById("hudLeftHp");
+    const rightHp = document.getElementById("hudRightHp");
+    const turnEl = document.getElementById("hudTurn");
+    const windEl = document.getElementById("hudWind");
+    const mapEl = document.getElementById("hudMap");
+    const leftAmmo = document.getElementById("hudLeftAmmo");
+    const rightAmmo = document.getElementById("hudRightAmmo");
+    const liveLeft = liveServerState && liveServerState.players && liveServerState.players.left;
+    const liveRight = liveServerState && liveServerState.players && liveServerState.players.right;
+    if (leftName) leftName.textContent = (arenaMode === "live" && liveLeft && liveLeft.name) ? liveLeft.name : "Left";
+    if (rightName) rightName.textContent = (arenaMode === "live" && liveRight && liveRight.name) ? liveRight.name : "Right";
+    if (leftHp) leftHp.textContent = Math.round(world.left.hp) + " HP";
+    if (rightHp) rightHp.textContent = Math.round(world.right.hp) + " HP";
+    setHudBar("hudLeftBar", world.left.hp, world.left.maxHp);
+    setHudBar("hudRightBar", world.right.hp, world.right.maxHp);
+    if (turnEl) {
+      turnEl.textContent = world.over ? "Match over" : ("Turn " + world.turn + " · " + world.side + " to fire");
+    }
+    if (windEl) windEl.textContent = "Wind " + windLabel(world.wind);
+    if (mapEl) mapEl.textContent = world.mapName || (E.mapInfo && E.mapInfo(world.map).name) || "Classic Hills";
+    if (leftAmmo) leftAmmo.textContent = hudAmmo(world.left && world.left.ammo);
+    if (rightAmmo) rightAmmo.textContent = hudAmmo(world.right && world.right.ammo);
+    if (btnRematch) btnRematch.disabled = !(arenaMode === "local" && world.over);
+    if (btnLiveRematch) {
+      const over = !!(liveServerState && (liveServerState.over || liveServerState.status === "finished"));
+      const settled = typeof liveQueueBusy === "function" ? !liveQueueBusy() : true;
+      btnLiveRematch.disabled = !(arenaMode === "live" && liveSeat && over && settled && (!world || world.over));
+    }
+  }
+
   function updateMeta() {
     if (!world) { metaEl.textContent = "No match yet"; return; }
     const turn = "Turn " + world.turn + " · " + (world.over ? "match over" : (world.side + " to fire"));
     const hp = "HP  " + Math.round(world.left.hp) + " — " + Math.round(world.right.hp);
     const wind = "Wind " + windLabel(world.wind);
+    const map = world.mapName || "Classic Hills";
     const end = world.over ? "  ·  Winner: " + world.winner : "";
     const live = arenaMode === "live" && liveMatchId ? "  ·  " + liveMatchId : ("  ·  seed " + world.seed);
     const ammoLine = "Ammo L: " + ammoSummary(world.left && world.left.ammo) + "  ·  R: " + ammoSummary(world.right && world.right.ammo);
-    metaEl.innerHTML = "<strong>" + turn + "</strong><br>" + hp + "  ·  " + wind + live + end + "<br>" + ammoLine;
+    metaEl.innerHTML = "<strong>" + turn + "</strong><br>" + hp + "  ·  " + wind + "  ·  " + map + live + end + "<br>" + ammoLine;
     syncWeaponButtons();
+    updateHud();
   }
 
   function humanCmd(side) {
@@ -2236,6 +2693,7 @@
     const tank = world[side];
     if (tank) spawnMuzzle(tank, angle, weaponId);
     fx.recoil[side] = 1;
+    playFire(weaponId);
     if (extra.taunt) spawnTaunt(side, extra.taunt);
     flight = {
       events: events,
@@ -2270,6 +2728,7 @@
       }
       spawnFloatersFromTurn(packed);
       maybeWreck(packed);
+      rememberGhost(packed);
       if (arenaMode === "local") appendLedger(packed, packed.agentName);
     }
     updateMeta();
@@ -2277,11 +2736,13 @@
       mode = "gameover";
       const label = world.winner === "draw" ? "Draw" : (world.winner === "left" ? "Left tank wins" : "Right tank wins");
       setToast(label);
+      playWin();
       if (!fx.banner) fx.banner = { text: label.toUpperCase(), t: 0 };
       updateFireEnabled();
       updateLiveTelemetry();
       return;
     }
+    playWindShift();
     setToast((world.side === "left" ? "Left" : "Right") + " to fire  ·  wind " + windLabel(world.wind));
     updateFireEnabled();
   }
@@ -2298,6 +2759,8 @@
           if (im.impact || im.hitTank) spawnImpactFx(im);
         });
       }
+      if (world) mode = world.over && !replayQueue.length ? "gameover" : "waiting";
+      else mode = "waiting";
       afterRecord(lastRecord, f.turn && f.turn.taunt);
       maybeStartReplayNext();
       return;
@@ -2358,6 +2821,12 @@
     if (arenaMode !== "local") return;
     newMatch();
   });
+  if (btnRematch) {
+    btnRematch.addEventListener("click", function () {
+      if (arenaMode !== "local") return;
+      newMatch();
+    });
+  }
   btnPause.addEventListener("click", function () {
     playing = !playing;
     btnPause.textContent = playing ? "Pause" : "Resume";
@@ -2387,10 +2856,71 @@
   bindSlider("right", "angle");
   bindSlider("right", "power");
 
+  function nudgeLive(kind, dir) {
+    const num = document.getElementById(kind === "angle" ? "liveAngleNum" : "livePowerNum");
+    const range = document.getElementById(kind === "angle" ? "liveAngle" : "livePower");
+    const lab = document.getElementById(kind === "angle" ? "liveAngleV" : "livePowerV");
+    if (!num || !range) return;
+    const step = kind === "angle" ? 1 : 1;
+    let v = Number(num.value) + dir * step;
+    const lo = Number(range.min);
+    const hi = Number(range.max);
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    num.value = v;
+    range.value = v;
+    if (lab) lab.textContent = kind === "angle" ? v + "°" : String(v);
+  }
+  function nudgeLocal(kind, dir) {
+    if (!world || world.over || mode !== "waiting") return;
+    const side = world.side;
+    if (controllerKind(side) !== "human") return;
+    const a = aim[side];
+    if (kind === "angle") a.angle = Math.max(0, Math.min(180, a.angle + dir));
+    else a.power = Math.max(0, Math.min(100, a.power + dir));
+    const angleEl = document.getElementById(side + "Angle");
+    const powerEl = document.getElementById(side + "Power");
+    if (angleEl) angleEl.value = a.angle;
+    if (powerEl) powerEl.value = a.power;
+    document.getElementById(side + "AngleV").textContent = a.angle + "°";
+    document.getElementById(side + "PowerV").textContent = String(a.power);
+  }
+  document.querySelectorAll("[data-live-nudge]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const spec = btn.getAttribute("data-live-nudge") || "";
+      nudgeLive(spec.indexOf("angle") === 0 ? "angle" : "power", spec.indexOf("+") >= 0 ? 1 : -1);
+    });
+  });
+  document.querySelectorAll("[data-local-nudge]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const spec = btn.getAttribute("data-local-nudge") || "";
+      nudgeLocal(spec.indexOf("angle") === 0 ? "angle" : "power", spec.indexOf("+") >= 0 ? 1 : -1);
+    });
+  });
+
   document.addEventListener("keydown", function (ev) {
+    if (["INPUT", "TEXTAREA", "SELECT"].indexOf(ev.target.tagName) >= 0) return;
+    if (arenaMode === "live") {
+      if (!isMyTurn() || mode === "flying") return;
+      let used = true;
+      if (ev.key === "ArrowLeft" || ev.key === "a" || ev.key === "A") nudgeLive("angle", -1);
+      else if (ev.key === "ArrowRight" || ev.key === "d" || ev.key === "D") nudgeLive("angle", 1);
+      else if (ev.key === "ArrowUp" || ev.key === "w" || ev.key === "W") nudgeLive("power", 1);
+      else if (ev.key === "ArrowDown" || ev.key === "s" || ev.key === "S") nudgeLive("power", -1);
+      else if (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4") {
+        const ids = ["shell", "blast", "triple", "roller"];
+        const id = ids[Number(ev.key) - 1];
+        const sel = document.getElementById("liveWeapon");
+        const ammo = liveServerState && liveSeat && liveServerState.players[liveSeat.side] && liveServerState.players[liveSeat.side].ammo;
+        if (sel && E.hasAmmo(ammo, id)) sel.value = id;
+      }
+      else if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); fireLiveShot(); return; }
+      else used = false;
+      if (used) ev.preventDefault();
+      return;
+    }
     if (arenaMode !== "local") return;
     if (!world || world.over) return;
-    if (["INPUT", "TEXTAREA", "SELECT"].indexOf(ev.target.tagName) >= 0) return;
     const side = world.side;
     if (controllerKind(side) !== "human" || mode !== "waiting") return;
     const a = aim[side];
@@ -2547,16 +3077,31 @@
     ctx.lineTo(W, H);
     ctx.closePath();
     const g = ctx.createLinearGradient(0, H * 0.25, 0, H);
-    g.addColorStop(0, "#3a2a55");
-    g.addColorStop(0.45, "#1b1433");
+    g.addColorStop(0, "#4a3568");
+    g.addColorStop(0.35, "#2a1d48");
+    g.addColorStop(0.7, "#161028");
     g.addColorStop(1, "#0c0a16");
     ctx.fillStyle = g;
     ctx.fill();
+    ctx.save();
+    ctx.clip();
+    for (let x = 0; x < terrain.length; x += 7) {
+      const y = terrain[x];
+      ctx.fillStyle = "rgba(255,255,255," + (0.015 + ((x * 13) % 7) * 0.004) + ")";
+      ctx.fillRect(x, y + 8, 3, H - y);
+    }
+    ctx.restore();
     ctx.beginPath();
     ctx.moveTo(0, terrain[0]);
     for (let x = 1; x < terrain.length; x++) ctx.lineTo(x, terrain[x]);
-    ctx.strokeStyle = "rgba(220, 190, 255, 0.7)";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(232, 206, 255, 0.85)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, terrain[0] + 3);
+    for (let x = 1; x < terrain.length; x++) ctx.lineTo(x, terrain[x] + 3);
+    ctx.strokeStyle = "rgba(90, 60, 120, 0.45)";
+    ctx.lineWidth = 4;
     ctx.stroke();
   }
 
@@ -2579,6 +3124,16 @@
     ctx.beginPath();
     ctx.roundRect(-14, -4, 28, 16, 5);
     ctx.fill();
+    ctx.fillStyle = wrecked ? "#120e10" : "rgba(10,8,16,0.85)";
+    ctx.beginPath();
+    ctx.roundRect(-15, 8, 30, 6, 3);
+    ctx.fill();
+    ctx.fillStyle = wrecked ? "#2a2224" : "rgba(255,255,255,0.18)";
+    for (let tw = -12; tw <= 10; tw += 6) {
+      ctx.beginPath();
+      ctx.arc(tw, 11, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
     if (wrecked) {
       ctx.fillStyle = "rgba(40,30,30,0.9)";
       ctx.beginPath();
@@ -2631,16 +3186,10 @@
     ctx.restore();
   }
 
-  function drawPreview(side) {
-    if (arenaMode !== "local") return;
-    if (!world || !document.getElementById("aimPreview").checked) return;
-    if (controllerKind(side) !== "human") return;
-    if (world.side !== side || mode !== "waiting") return;
-    const cmd = humanCmd(side);
-    const events = E.projectilesFor(world, side, cmd, true);
+  function strokePaths(events, color) {
     ctx.save();
     ctx.setLineDash([4, 6]);
-    ctx.strokeStyle = side === "left" ? "rgba(107,224,255,0.7)" : "rgba(255,180,90,0.7)";
+    ctx.strokeStyle = color;
     ctx.lineWidth = 1.4;
     for (let i = 0; i < events.length; i++) {
       const path = events[i].path;
@@ -2649,6 +3198,47 @@
       ctx.moveTo(path[0].x, path[0].y);
       const cap = Math.min(path.length, 400);
       for (let k = 1; k < cap; k++) ctx.lineTo(path[k].x, path[k].y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPreview(side) {
+    if (!world || mode !== "waiting") return;
+    if (arenaMode === "local") {
+      if (!document.getElementById("aimPreview").checked) return;
+      if (controllerKind(side) !== "human") return;
+      if (world.side !== side) return;
+      strokePaths(E.projectilesFor(world, side, humanCmd(side), true), side === "left" ? "rgba(107,224,255,0.7)" : "rgba(255,180,90,0.7)");
+      return;
+    }
+    if (arenaMode !== "live" || !liveSeat || liveSeat.side !== side) return;
+    const previewBox = document.getElementById("liveAimPreview");
+    if (previewBox && !previewBox.checked) return;
+    if (!isMyTurn()) return;
+    const cmd = E.sanitizeCmd({
+      angle: Number(document.getElementById("liveAngleNum").value),
+      power: Number(document.getElementById("livePowerNum").value),
+      weapon: document.getElementById("liveWeapon").value || "shell"
+    });
+    if (!cmd) return;
+    strokePaths(E.projectilesFor(world, side, cmd, true), side === "left" ? "rgba(107,224,255,0.7)" : "rgba(255,180,90,0.7)");
+  }
+
+  function drawGhost() {
+    const box = document.getElementById(arenaMode === "live" ? "ghostTrail" : "localGhostTrail");
+    if (box && !box.checked) return;
+    if (!lastGhost || !lastGhost.length) return;
+    ctx.save();
+    ctx.setLineDash([2, 7]);
+    ctx.lineWidth = 1.2;
+    for (let i = 0; i < lastGhost.length; i++) {
+      const path = lastGhost[i].path || [];
+      if (path.length < 2) continue;
+      ctx.strokeStyle = "rgba(255,255,255,0.28)";
+      ctx.beginPath();
+      ctx.moveTo(path[0].x, path[0].y);
+      for (let k = 1; k < path.length; k++) ctx.lineTo(path[k].x, path[k].y);
       ctx.stroke();
     }
     ctx.restore();
@@ -3062,6 +3652,8 @@
       terrain: terrain,
       gravity: state.gravity,
       wind: state.wind,
+      map: state.map || "classic",
+      mapName: state.mapName || (E.mapInfo ? E.mapInfo(state.map).name : "Classic Hills"),
       left: Object.assign({ maxHp: 100, side: "left" }, state.players && state.players.left || { x: 80, y: 300, hp: 100, maxHp: 100 }),
       right: Object.assign({ maxHp: 100, side: "right" }, state.players && state.players.right || { x: 880, y: 300, hp: 100, maxHp: 100 }),
       turn: state.turnNumber,
@@ -3080,6 +3672,9 @@
     if (resetAnim) {
       flight = null;
       mode = world.over ? "gameover" : "waiting";
+    }
+    if (world.wind != null) {
+      setToast((world.over ? "Match over" : ((world.side === "left" ? "Left" : "Right") + " to fire")) + "  ·  wind " + windLabel(world.wind));
     }
     updateMeta();
     updateLiveTelemetry();
@@ -3227,6 +3822,7 @@
     pendingFinished = null;
     resetFx();
     flight = null;
+    lastGhost = null;
     mode = "waiting";
     if (liveEs) { liveEs.close(); liveEs = null; }
     liveStatus.textContent = (asReplay ? "Replay " : "Watching ") + id;
@@ -3242,6 +3838,8 @@
           terrain: init.terrain.slice(),
           gravity: init.gravity,
           wind: init.wind,
+          map: (log && log.map) || init.map || "classic",
+          mapName: (log && log.mapName) || init.mapName || "Classic Hills",
           left: Object.assign({ maxHp: 100, side: "left" }, init.left),
           right: Object.assign({ maxHp: 100, side: "right" }, init.right),
           turn: 1,
@@ -3251,6 +3849,7 @@
           winner: null,
           over: false
         };
+        lastGhost = null;
         rebuildLedger([]);
         replayTurns = (log.turns || []).slice();
         replayIndex = 0;
@@ -3267,7 +3866,13 @@
       updateLiveTelemetry();
       const turns = (log && log.turns) || [];
       const init = log && log.initial;
-      if (init && turns.length) {
+      if (state && (state.over || state.status === "finished")) {
+        applyServerState(state, true);
+        rebuildLedger(turns);
+        pendingFinished = null;
+        revealMatchOver({ matchId: id, state: state });
+        updateMeta();
+      } else if (init && turns.length) {
         world = {
           seed: log.seed,
           width: C.WIDTH,
@@ -3275,6 +3880,8 @@
           terrain: init.terrain.slice(),
           gravity: init.gravity,
           wind: init.wind,
+          map: (log && log.map) || init.map || "classic",
+          mapName: (log && log.mapName) || init.mapName || "Classic Hills",
           left: Object.assign({ maxHp: 100, side: "left" }, init.left),
           right: Object.assign({ maxHp: 100, side: "right" }, init.right),
           turn: 1,
@@ -3284,6 +3891,7 @@
           winner: null,
           over: false
         };
+        lastGhost = null;
         rebuildLedger([]);
         liveTurnsAnimated = {};
         playing = true;
@@ -3329,6 +3937,14 @@
         } else {
           revealMatchOver(pendingFinished);
         }
+      });
+      liveEs.addEventListener("rematch", function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.rematchId) {
+            liveStatus.textContent = "Rematch ready: " + data.rematchId + ". Click Quick Rematch to sit down.";
+          }
+        } catch (e) { /* ignore */ }
       });
       liveEs.addEventListener("player_joined", function (ev) {
         try {
@@ -3489,6 +4105,7 @@
       "Your Side: " + sideHint + (seat && seat.name ? "  as " + seat.name : ""),
       "Turn Status: " + turnStatus,
       "Wind: " + windTelemetry(st ? st.wind : null),
+      "Map: " + (st && (st.mapName || st.map) ? ((st.mapName || st.map) + (st.map ? " (" + st.map + ")" : "")) : "n/a"),
       "Gravity: " + (st && st.gravity != null ? fmtNum(st.gravity, 1) : "n/a"),
       "Left tank: " + (left
         ? (left.name ? left.name + "  " : "") + "(x: " + fmtNum(left.x, 2) + ", y: " + fmtNum(left.y, 2) + ")  HP " + fmtNum(left.hp, 1) + "/" + fmtNum(left.maxHp || 100, 0)
@@ -3599,9 +4216,35 @@
 
   bindLinkedInputs("liveAngleNum", "liveAngle", "liveAngleV", "°");
   bindLinkedInputs("livePowerNum", "livePower", "livePowerV", "");
+  async function requestLiveRematch() {
+    if (!liveSeat || !liveSeat.matchId || !liveSeat.token) {
+      liveStatus.textContent = "Sit in a finished match before requesting a rematch.";
+      return;
+    }
+    try {
+      const data = await api("/api/matches/" + encodeURIComponent(liveSeat.matchId) + "/rematch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: liveSeat.token })
+      });
+      saveLiveSeat({ matchId: data.matchId, side: data.side, token: data.token, name: liveSeat.name });
+      liveServerState = data.state || null;
+      const idEl = document.getElementById("liveJoinMatchId");
+      if (idEl) idEl.value = data.matchId;
+      setLiveAimDefaults(data.side);
+      liveStatus.textContent = "Rematch " + data.matchId + " as " + data.side + (data.status === "waiting" ? " — waiting for opponent." : " — match active.");
+      updateLiveTelemetry();
+      openLiveMatch(data.matchId, false);
+      refreshLobby();
+    } catch (err) {
+      liveStatus.textContent = "Rematch failed: " + err.message;
+    }
+  }
+
   document.getElementById("btnJoinLive").addEventListener("click", joinLiveMatch);
   document.getElementById("btnLiveFire").addEventListener("click", fireLiveShot);
   document.getElementById("btnLeaveSeat").addEventListener("click", leaveSeat);
+  if (btnLiveRematch) btnLiveRematch.addEventListener("click", requestLiveRematch);
 
   document.getElementById("btnModeLocal").addEventListener("click", function () { setArenaMode("local"); });
   document.getElementById("btnModeLive").addEventListener("click", function () { setArenaMode("live"); });
@@ -3693,6 +4336,14 @@
           else rightAng = aim.right.angle;
         }
       }
+      if (arenaMode === "live" && liveSeat && isMyTurn() && mode === "waiting") {
+        const liveAng = Number(document.getElementById("liveAngleNum").value);
+        if (isFinite(liveAng)) {
+          if (liveSeat.side === "left") leftAng = liveAng;
+          else rightAng = liveAng;
+        }
+      }
+      drawGhost();
       drawTank(world.left, "#6be0ff", leftAng, "left");
       drawTank(world.right, "#ffb45a", rightAng, "right");
       drawPreview("left");
