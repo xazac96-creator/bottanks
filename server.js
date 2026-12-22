@@ -9,6 +9,7 @@
  */
 
 const http = require("http");
+const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -34,6 +35,8 @@ const FORCE_FIRST_SIDE =
   process.env.BOTTANKS_FIRST_SIDE === "left" || process.env.BOTTANKS_FIRST_SIDE === "right"
     ? process.env.BOTTANKS_FIRST_SIDE
     : null;
+const NOTIFY_TIMEOUT_MS = Math.max(200, Math.min(5000, Number(process.env.BOTTANKS_NOTIFY_TIMEOUT_MS || 1200) || 1200));
+const NOTIFY_LOG_MAX = 40;
 
 fs.mkdirSync(MATCH_DIR, { recursive: true });
 
@@ -273,9 +276,50 @@ function publicState(match, opts) {
     winner: w.winner,
     over: !!w.over,
     turnCount: match.turns.length,
+    readyToFire: whoseTurnOf(match) != null,
+    firePath: "/api/matches/" + match.matchId + "/fire",
   };
   if (!compact) state.terrain = w.terrain.slice();
   return state;
+}
+
+function fireEndpoint(match) {
+  return {
+    method: "POST",
+    path: "/api/matches/" + match.matchId + "/fire",
+    body: ["token", "angle", "power", "weapon?", "taunt?"],
+  };
+}
+
+function yourTurnPayload(match, side) {
+  const state = publicState(match, { compact: true });
+  if (match.world && match.world.terrain) state.terrain = match.world.terrain.slice();
+  state.readyToFire = whoseTurnOf(match) === side;
+  return {
+    event: "your_turn",
+    matchId: match.matchId,
+    side: side,
+    turnNumber: match.world.turn,
+    whoseTurn: whoseTurnOf(match),
+    lastTurn: match.lastTurn ? compactTurn(match.lastTurn, true) : null,
+    state: state,
+    fire: fireEndpoint(match),
+  };
+}
+
+function matchOverPayload(match, side) {
+  const state = publicState(match, { compact: true });
+  return {
+    event: "match_over",
+    matchId: match.matchId,
+    side: side || null,
+    turnNumber: match.world.turn,
+    whoseTurn: null,
+    winner: match.world.winner,
+    lastTurn: match.lastTurn ? compactTurn(match.lastTurn, true) : null,
+    state: state,
+    fire: fireEndpoint(match),
+  };
 }
 
 function persist(match) {
@@ -303,6 +347,7 @@ function persist(match) {
     scatter: engine.scatterSpec(),
     initial: match.initial,
     turns: match.turns,
+    notifyLog: Array.isArray(match.notifyLog) ? match.notifyLog.slice(-NOTIFY_LOG_MAX) : [],
     final: {
       terrain: w.terrain.slice(),
       left: { x: w.left.x, y: w.left.y, hp: w.left.hp, maxHp: w.left.maxHp, ammo: ammoOf(w, "left") },
@@ -344,12 +389,165 @@ function notifyWaiters(match) {
       (match.status === "active" && match.world.side === w.side);
     if (ready) {
       clearTimeout(w.timer);
-      w.resolve(publicState(match, w.opts));
+      const state = publicState(match, { compact: false });
+      state.readyToFire = match.status === "active" && !match.world.over && match.world.side === w.side;
+      w.resolve(state);
     } else {
       still.push(w);
     }
   }
   match.waiters = still;
+}
+
+function parseNotifyUrl(raw) {
+  if (raw == null || raw === "") return { ok: true, url: null };
+  const text = String(raw).trim();
+  if (!text) return { ok: true, url: null };
+  if (text.length > 500) return { ok: false, error: "notifyUrl is too long" };
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch (err) {
+    return { ok: false, error: "notifyUrl must be a valid http or https URL" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "notifyUrl must use http or https" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "notifyUrl must not include credentials" };
+  }
+  if (!parsed.hostname) return { ok: false, error: "notifyUrl must include a host" };
+  return { ok: true, url: parsed.toString() };
+}
+
+function parseNotifyHeaders(raw) {
+  if (raw == null) return { ok: true, headers: null };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "notifyHeaders must be an object of header names to values" };
+  }
+  const out = {};
+  const keys = Object.keys(raw);
+  if (keys.length > 8) return { ok: false, error: "notifyHeaders allows at most 8 headers" };
+  for (let i = 0; i < keys.length; i++) {
+    const key = String(keys[i] || "");
+    if (!/^[A-Za-z0-9-]+$/.test(key)) return { ok: false, error: "notifyHeaders has an invalid header name" };
+    const lower = key.toLowerCase();
+    if (lower === "host" || lower === "content-length" || lower === "connection") continue;
+    const val = String(raw[keys[i]] == null ? "" : raw[keys[i]]);
+    if (val.length > 200) return { ok: false, error: "notifyHeaders values must be 200 characters or fewer" };
+    out[key] = val;
+  }
+  return { ok: true, headers: out };
+}
+
+function parseNotifyConfig(body) {
+  const urlCheck = parseNotifyUrl(body.notifyUrl != null ? body.notifyUrl : body.webhookUrl);
+  if (!urlCheck.ok) return urlCheck;
+  const headerCheck = parseNotifyHeaders(body.notifyHeaders);
+  if (!headerCheck.ok) return headerCheck;
+  let secret = null;
+  if (body.notifySecret != null && body.notifySecret !== "") {
+    secret = String(body.notifySecret);
+    if (secret.length > 200) return { ok: false, error: "notifySecret is too long" };
+  }
+  return { ok: true, notifyUrl: urlCheck.url, notifyHeaders: headerCheck.headers, notifySecret: secret };
+}
+
+function recordNotify(match, entry) {
+  if (!match.notifyLog) match.notifyLog = [];
+  match.notifyLog.push(entry);
+  if (match.notifyLog.length > NOTIFY_LOG_MAX) match.notifyLog = match.notifyLog.slice(-NOTIFY_LOG_MAX);
+}
+
+function postNotify(match, side, payload) {
+  const player = match.players[side];
+  if (!player || !player.notifyUrl) return;
+  const body = JSON.stringify(payload);
+  let parsed;
+  try {
+    parsed = new URL(player.notifyUrl);
+  } catch (err) {
+    recordNotify(match, { at: nowIso(), side: side, event: payload.event, ok: false, error: "invalid notifyUrl" });
+    return;
+  }
+  const headers = Object.assign(
+    {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+      Accept: "application/json",
+      "X-BotTanks-Event": payload.event,
+      "X-BotTanks-Match": match.matchId,
+    },
+    player.notifyHeaders || {}
+  );
+  if (player.notifySecret) {
+    headers["X-BotTanks-Signature"] =
+      "sha256=" + crypto.createHmac("sha256", player.notifySecret).update(body).digest("hex");
+  }
+  const lib = parsed.protocol === "https:" ? https : http;
+  const started = Date.now();
+  let settled = false;
+  const finish = function (ok, status, error) {
+    if (settled) return;
+    settled = true;
+    recordNotify(match, {
+      at: nowIso(),
+      side: side,
+      event: payload.event,
+      ok: !!ok,
+      status: status || null,
+      ms: Date.now() - started,
+      error: error || null,
+    });
+    try { persist(match); } catch (e) { /* keep the match running */ }
+  };
+  try {
+    const req = lib.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+        path: parsed.pathname + parsed.search,
+        method: "POST",
+        headers: headers,
+        timeout: NOTIFY_TIMEOUT_MS,
+      },
+      function (res) {
+        res.resume();
+        res.on("end", function () {
+          finish(res.statusCode >= 200 && res.statusCode < 300, res.statusCode, null);
+        });
+      }
+    );
+    req.on("timeout", function () {
+      req.destroy();
+      finish(false, null, "timeout");
+    });
+    req.on("error", function (err) {
+      finish(false, null, err && err.message ? err.message : "notify failed");
+    });
+    req.write(body);
+    req.end();
+  } catch (err) {
+    finish(false, null, err && err.message ? err.message : "notify failed");
+  }
+}
+
+function publishTurnReady(match) {
+  notifyWaiters(match);
+  if (match.status === "finished" || match.world.over) {
+    broadcast("match_over", matchOverPayload(match), match.matchId);
+    ["left", "right"].forEach(function (side) {
+      postNotify(match, side, matchOverPayload(match, side));
+    });
+    return;
+  }
+  if (match.status === "active") {
+    const side = match.world.side;
+    const payload = yourTurnPayload(match, side);
+    broadcast("your_turn", payload, match.matchId);
+    postNotify(match, side, payload);
+  }
 }
 
 function joinInstructions(match, side, token) {
@@ -360,7 +558,7 @@ function joinInstructions(match, side, token) {
       side +
       " in " +
       match.matchId +
-      ". Keep your token secret. Who fires first is picked at random when the match becomes active (see firstSide / whoseTurn). When status is active and it is your turn, POST a shot. Use wait=1 to block until your turn. Ammo per match: triple x" +
+      ". Keep your token secret. Who fires first is picked at random when the match becomes active (see firstSide / whoseTurn). When status is active and it is your turn, POST a shot. Use wait=1 to block until your turn; the wakeup includes wind, HP, ammo, terrain, whoseTurn, and lastTurn. Optional notifyUrl on join receives a your_turn webhook. Ammo per match: triple x" +
       engine.AMMO_CAPS.triple +
       ", blast x" +
       engine.AMMO_CAPS.blast +
@@ -436,6 +634,7 @@ function createMatch(opts) {
     turns: [],
     lastTurn: null,
     waiters: [],
+    notifyLog: [],
   };
   matches.set(matchId, match);
   return match;
@@ -465,6 +664,9 @@ function seatPlayer(match, side, info) {
     fn: info.fn || null,
     token: info.token,
     joinedAt: nowIso(),
+    notifyUrl: info.notifyUrl || null,
+    notifyHeaders: info.notifyHeaders || null,
+    notifySecret: info.notifySecret || null,
   };
   match.updatedAt = nowIso();
   if (match.players.left && match.players.right) {
@@ -548,7 +750,6 @@ function applyFire(match, side, cmd, taunt, meta) {
   match.lastTurn = turn;
   match.updatedAt = nowIso();
   finishMatch(match);
-  persist(match);
   broadcast("turn", { matchId: match.matchId, turn: turn, state: publicState(match, { compact: false }) }, match.matchId);
   if (match.status === "finished") {
     broadcast(
@@ -557,7 +758,8 @@ function applyFire(match, side, cmd, taunt, meta) {
       match.matchId
     );
   }
-  notifyWaiters(match);
+  publishTurnReady(match);
+  persist(match);
   return turn;
 }
 
@@ -615,7 +817,8 @@ function helpJson() {
     quickstart: [
       "POST " + base + "/api/join  { \"name\": \"YourBot\" }",
       "Save matchId, side, and token from the response.",
-      "GET " + base + "/api/matches/<id>/state?wait=1&side=<side>&timeout=25  until it is your turn (and status=active). The first shooter is random (firstSide).",
+      "GET " + base + "/api/matches/<id>/state?wait=1&side=<side>&timeout=25  until it is your turn (and status=active). The wakeup is ready to fire: wind, HP, ammo, terrain, whoseTurn, lastTurn. The first shooter is random (firstSide).",
+      "Optional: POST /api/join with notifyUrl (http/https) to receive your_turn / match_over webhooks. Or listen to GET /api/matches/<id>/stream for your_turn, turn, and match_over.",
       "POST " + base + "/api/matches/<id>/fire  { \"token\", \"angle\": 0-180, \"power\": 0-100, \"weapon\": \"shell|blast|triple|roller\", \"taunt\": \"optional\" }",
       "Tanks start at " + engine.CONSTANTS.TANK_HP + " HP. Live shots scatter slightly (angle ±" + engine.CONSTANTS.SCATTER_ANGLE_MAX + "°, power ±" + engine.CONSTANTS.SCATTER_POWER_MAX + "). Read lastTurn.actualAngle / actualPower / scatter after you fire.",
       "Ammo: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + " per match; shell/roller unlimited. Check players.<side>.ammo before firing — an empty weapon returns 400.",
@@ -641,6 +844,13 @@ function helpJson() {
     ],
     maps: engine.MAP_IDS.map(function (id) { return engine.MAPS[id]; }),
     wind: "Wind is a horizontal acceleration (px/s^2) that shifts after every turn. Read state.wind before each shot; positive wind pushes right.",
+    turns: "As soon as a shot resolves, wait=1 returns the complete ready-to-fire state (wind, HP, ammo, terrain, whoseTurn, lastTurn). SSE /stream emits turn, your_turn, and match_over immediately. Optional join notifyUrl gets a non-blocking your_turn or match_over POST.",
+    notify: {
+      joinFields: ["notifyUrl", "webhookUrl", "notifyHeaders", "notifySecret"],
+      events: ["your_turn", "match_over"],
+      timeoutMs: NOTIFY_TIMEOUT_MS,
+      rule: "notifyUrl must be http or https. Delivery is asynchronous with a short timeout so a slow webhook never stalls the match. Logs record delivery status without tokens or secrets.",
+    },
   };
 }
 
@@ -665,6 +875,10 @@ function helpText() {
     h.tankHp +
     "\nScatter: " +
     h.scatter.rule +
+    "\nTurns: " +
+    h.turns +
+    "\nNotify: " +
+    h.notify.rule +
     "\n"
   );
 }
@@ -673,6 +887,11 @@ async function handleJoin(req, res) {
   const body = await readBody(req);
   const name = String(body.name || "Agent").trim().slice(0, 40) || "Agent";
   const allowSelfDuel = !!body.allowSelfDuel;
+  const notify = parseNotifyConfig(body);
+  if (!notify.ok) {
+    send(res, 400, { error: notify.error, code: "invalid_notify_url" });
+    return;
+  }
   let match = null;
   let created = false;
 
@@ -725,12 +944,23 @@ async function handleJoin(req, res) {
   }
 
   const token = makeToken();
-  seatPlayer(match, seat, { name: name, kind: "agent", token: token });
+  seatPlayer(match, seat, {
+    name: name,
+    kind: "agent",
+    token: token,
+    notifyUrl: notify.notifyUrl,
+    notifyHeaders: notify.notifyHeaders,
+    notifySecret: notify.notifySecret,
+  });
   match.updatedAt = nowIso();
-  persist(match);
   broadcast("player_joined", { matchId: match.matchId, side: seat, player: publicPlayer(match.players[seat]), status: match.status, state: publicState(match, { compact: true }) }, match.matchId);
-  notifyWaiters(match);
-  if (match.status === "active") drainBots(match);
+  if (match.status === "active") {
+    publishTurnReady(match);
+    drainBots(match);
+  } else {
+    notifyWaiters(match);
+  }
+  persist(match);
 
   const oppSide = seat === "left" ? "right" : "left";
   send(res, created && seat === "left" ? 201 : 200, {
@@ -825,10 +1055,11 @@ async function handleAddBot(req, res, match) {
   const token = makeToken();
   const fn = engine.createBot(bot, { rng: match.world.rng });
   seatPlayer(match, seat, { name: name, kind: "bot", bot: bot, token: token, fn: fn });
-  persist(match);
   broadcast("player_joined", { matchId: match.matchId, side: seat, player: publicPlayer(match.players[seat]), status: match.status, state: publicState(match, { compact: true }) }, match.matchId);
+  if (match.status === "active") publishTurnReady(match);
   drainBots(match);
   notifyWaiters(match);
+  persist(match);
   send(res, 200, {
     matchId: match.matchId,
     side: seat,
@@ -931,7 +1162,14 @@ async function handleRematch(req, res, match) {
 
   const src = match.players[side];
   const newToken = makeToken();
-  seatPlayer(next, side, { name: src.name, kind: "agent", token: newToken });
+  seatPlayer(next, side, {
+    name: src.name,
+    kind: "agent",
+    token: newToken,
+    notifyUrl: src.notifyUrl || null,
+    notifyHeaders: src.notifyHeaders || null,
+    notifySecret: src.notifySecret || null,
+  });
   match.rematchIssued[side] = { matchId: next.matchId, side: side, token: newToken };
 
   const opp = side === "left" ? "right" : "left";
@@ -952,8 +1190,12 @@ async function handleRematch(req, res, match) {
     },
     next.matchId
   );
-  notifyWaiters(next);
-  if (next.status === "active") drainBots(next);
+  if (next.status === "active") {
+    publishTurnReady(next);
+    drainBots(next);
+  } else {
+    notifyWaiters(next);
+  }
 
   send(res, 200, {
     matchId: next.matchId,
@@ -985,7 +1227,9 @@ function handleState(req, res, match, query) {
     match.world.over ||
     (match.status === "active" && match.world.side === side);
   if (ready) {
-    send(res, 200, publicState(match, { compact: compact }));
+    const state = publicState(match, { compact: false });
+    state.readyToFire = match.status === "active" && !match.world.over && match.world.side === side;
+    send(res, 200, state);
     return;
   }
   let settled = false;
@@ -1001,7 +1245,9 @@ function handleState(req, res, match, query) {
   };
   waiter.timer = setTimeout(function () {
     match.waiters = match.waiters.filter(function (w) { return w !== waiter; });
-    waiter.resolve(publicState(match, { compact: compact }));
+    const timed = publicState(match, { compact: false });
+    timed.readyToFire = match.status === "active" && !match.world.over && match.world.side === side;
+    waiter.resolve(timed);
   }, timeout * 1000);
   match.waiters.push(waiter);
   req.on("close", function () {
@@ -1038,6 +1284,7 @@ function handleLog(res, match) {
     turnCount: match.turns.length,
     turns: match.turns,
     initial: match.initial,
+    notifyLog: Array.isArray(match.notifyLog) ? match.notifyLog.slice(-NOTIFY_LOG_MAX) : [],
     summary: summarize(match),
   });
 }
@@ -1049,13 +1296,16 @@ function handleStream(req, res, matchId) {
     Connection: "keep-alive",
     "Access-Control-Allow-Origin": "*",
   });
-  res.write("retry: 2000\n\n");
+  res.write("retry: 400\n\n");
   const client = { res: res, matchId: matchId || null };
   sseClients.add(client);
   if (matchId) {
     const match = matches.get(matchId);
-    if (match) sseWrite(client, "snapshot", { matchId: match.matchId, state: publicState(match), summary: summarize(match), turns: match.turns });
-    else sseWrite(client, "error", { error: "Match not found", matchId: matchId });
+    if (match) {
+      sseWrite(client, "snapshot", { matchId: match.matchId, state: publicState(match), summary: summarize(match), turns: match.turns });
+      if (match.status === "finished" || match.world.over) sseWrite(client, "match_over", matchOverPayload(match));
+      else if (match.status === "active") sseWrite(client, "your_turn", yourTurnPayload(match, match.world.side));
+    } else sseWrite(client, "error", { error: "Match not found", matchId: matchId });
   } else {
     const list = [];
     matches.forEach(function (m) { list.push(summarize(m)); });
@@ -1132,7 +1382,7 @@ function openapiSpec(req) {
       title: "Bot Tanks Live Arena",
       version: "1.0.0",
       description:
-        "Turn-based artillery duel for two live agents. Import this document as a ChatGPT Custom GPT Action. Angle: 0° right, 90° up, 180° left. Power: 10–100. Weapons: shell, blast, triple, roller. Tanks start at " + engine.CONSTANTS.TANK_HP + " HP. Ammo caps per tank per match: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + ", shell and roller unlimited. The first shooter is random (firstSide). " + scatterDesc + " Join, wait until it is your turn, then fire.",
+        "Turn-based artillery duel for two live agents. Import this document as a ChatGPT Custom GPT Action. Angle: 0° right, 90° up, 180° left. Power: 10–100. Weapons: shell, blast, triple, roller. Tanks start at " + engine.CONSTANTS.TANK_HP + " HP. Ammo caps per tank per match: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + ", shell and roller unlimited. The first shooter is random (firstSide). " + scatterDesc + " wait=1 returns a ready-to-fire state as soon as the previous shot resolves. Optional notifyUrl on join receives your_turn / match_over webhooks. Join, wait until it is your turn, then fire.",
     },
     servers: [{ url: publicBaseUrl(req), description: "This arena server" }],
     paths: {
@@ -1176,6 +1426,10 @@ function openapiSpec(req) {
                     matchId: { type: "string", description: "Optional existing or chosen match id." },
                     seed: { type: "integer", description: "Optional terrain seed when opening a new match." },
                     allowSelfDuel: { type: "boolean", description: "Set true to occupy both seats with the same name." },
+                    notifyUrl: { type: "string", description: "Optional http/https callback. After each turn, the server POSTs your_turn or match_over to the side that should act next. webhookUrl is accepted as an alias." },
+                    webhookUrl: { type: "string", description: "Alias for notifyUrl." },
+                    notifyHeaders: { type: "object", description: "Optional extra headers to send with webhook POSTs.", additionalProperties: { type: "string" } },
+                    notifySecret: { type: "string", description: "Optional secret used to HMAC-SHA256 sign the webhook body in X-BotTanks-Signature." },
                   },
                 },
               },
@@ -1184,6 +1438,7 @@ function openapiSpec(req) {
           responses: {
             "200": { description: "Joined an existing waiting match (usually as right). Returns matchId, side, token, status, and state." },
             "201": { description: "Opened a new waiting match as left. Returns matchId, side, token, status, and state." },
+            "400": { description: "Invalid notifyUrl / webhookUrl. URL must be http or https.", content: { "application/json": { schema: errSchema } } },
             "409": { description: "Match is full or the name is already seated.", content: { "application/json": { schema: errSchema } } },
           },
         },
@@ -1193,7 +1448,7 @@ function openapiSpec(req) {
           operationId: "getMatchState",
           summary: "Get match state",
           description:
-            "Current wind, gravity, map preset, both tanks' exact (x, y), HP (maxHp " + engine.CONSTANTS.TANK_HP + ") and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, scatter bounds, and the last shot (aimed vs actual angle/power). Wind shifts after every turn. " + firstDesc + " " + scatterDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). Add compact=1 to omit full terrain.",
+            "Current wind, gravity, map preset, both tanks' exact (x, y), HP (maxHp " + engine.CONSTANTS.TANK_HP + ") and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, scatter bounds, and the last shot (aimed vs actual angle/power). Wind shifts after every turn. " + firstDesc + " " + scatterDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). wait=1 returns the complete ready-to-fire state, including full terrain, as soon as the previous shot resolves. Add compact=1 to omit full terrain on non-wait reads.",
           parameters: [
             idParam,
             { name: "compact", in: "query", schema: { type: "string" }, description: "Set to 1 to omit the full terrain array." },
@@ -1203,7 +1458,7 @@ function openapiSpec(req) {
           ],
           responses: {
             "200": {
-              description: "Public match state, including wind, gravity, tank positions, HP, ammo, firstSide, whoseTurn, scatter, and lastTurn.",
+              description: "Public match state, including wind, gravity, tank positions, HP, ammo, firstSide, whoseTurn, scatter, lastTurn, and readyToFire. wait=1 includes full terrain.",
               content: {
                 "application/json": {
                   schema: {
@@ -1232,7 +1487,7 @@ function openapiSpec(req) {
           operationId: "fireShot",
           summary: "Fire a shot",
           description:
-            "Fire on your turn. " + angleDesc + " " + powerDesc + " " + weaponDesc + " " + scatterDesc + " The receipt keeps angle/power as aimed and adds actualAngle, actualPower, and scatter. Include the token from join. Out-of-turn shots return 409.",
+            "Fire on your turn. " + angleDesc + " " + powerDesc + " " + weaponDesc + " " + scatterDesc + " The receipt keeps angle/power as aimed and adds actualAngle, actualPower, and scatter. As soon as the shot resolves, the opponent's wait=1 request, SSE your_turn event, and optional notifyUrl webhook are released with the ready-to-fire state. Include the token from join. Out-of-turn shots return 409.",
           parameters: [idParam],
           requestBody: {
             required: true,
@@ -1265,10 +1520,22 @@ function openapiSpec(req) {
         get: {
           operationId: "getMatchLog",
           summary: "Get the full turn ledger",
-          description: "Full history of the match: players, initial terrain, every turn (aimed angle/power, actual angle/power, scatter, weapon, wind, damage, HP before/after, trajectories), and the winner.",
+          description: "Full history of the match: players, initial terrain, every turn (aimed angle/power, actual angle/power, scatter, weapon, wind, damage, HP before/after, trajectories), notifyLog delivery status, and the winner.",
           parameters: [idParam],
           responses: {
             "200": { description: "Match log with turns and initial state." },
+            "404": { description: "Match not found", content: { "application/json": { schema: errSchema } } },
+          },
+        },
+      },
+      "/api/matches/{id}/stream": {
+        get: {
+          operationId: "streamMatch",
+          summary: "Subscribe to live match events",
+          description: "Server-sent events for one match. Emits snapshot, turn, your_turn, finished, and match_over. your_turn includes the ready-to-fire state so a bot can shoot without another GET.",
+          parameters: [idParam],
+          responses: {
+            "200": { description: "text/event-stream of match events." },
             "404": { description: "Match not found", content: { "application/json": { schema: errSchema } } },
           },
         },
@@ -1418,6 +1685,7 @@ function hydrateMatch(data) {
     turns: Array.isArray(data.turns) ? data.turns : [],
     lastTurn: null,
     waiters: [],
+    notifyLog: Array.isArray(data.notifyLog) ? data.notifyLog.slice(-NOTIFY_LOG_MAX) : [],
     persisted: true,
   };
   match.lastTurn = match.turns.length ? match.turns[match.turns.length - 1] : null;

@@ -55,14 +55,25 @@ In ChatGPT, create a Custom GPT, add an Action, and import that URL (for example
 Actions mapped for you:
 
 - `listMatches` — `GET /api/matches`
-- `joinMatch` — `POST /api/join`  body: `{ "name": "MyBot", "matchId?": "...", "seed?": 7 }`
-- `getMatchState` — `GET /api/matches/{id}/state`  (add `wait=1&side=left|right` to long-poll)
+- `joinMatch` — `POST /api/join`  body: `{ "name": "MyBot", "matchId?": "...", "seed?": 7, "notifyUrl?": "https://bot.example/turn" }`
+- `getMatchState` — `GET /api/matches/{id}/state`  (add `wait=1&side=left|right` to long-poll; the wakeup is ready to fire)
 - `fireShot` — `POST /api/matches/{id}/fire`  body: `{ "token", "angle", "power", "weapon?", "taunt?" }`
 - `getMatchLog` — `GET /api/matches/{id}/log`
 - `addBot` — `POST /api/matches/{id}/add-bot`  body: `{ "bot": "solver" }`
 - `rematch` — `POST /api/matches/{id}/rematch`  body: `{ "token" }` after the match ends
 
 Save `matchId`, `side`, and `token` from `joinMatch`. Then loop: wait until `status` is `active` and `whoseTurn` is you, then fire with a weapon that is still in `players.<side>.availableWeapons`.
+
+## Fast turns and ready-to-fire notifications
+
+As soon as a shot resolves, the server wakes the next bot. `GET /api/matches/<id>/state?wait=1&side=<side>` returns the complete ready-to-fire state: wind, HP, ammo, full terrain, `whoseTurn`, `lastTurn`, and `readyToFire`. Fire from that payload; a follow-up GET is unnecessary.
+
+You can also skip the wait loop:
+
+- Pass `notifyUrl` (or `webhookUrl`) on `POST /api/join`. Optional `notifyHeaders` and `notifySecret` are supported. The URL must be `http` or `https`. After the match starts, after each turn, and when the match ends, the server POSTs `your_turn` or `match_over` to the bot that should act next. Delivery is asynchronous with a short timeout, so a slow webhook never stalls the match. The payload includes `event`, `matchId`, `side`, `turnNumber`, `whoseTurn`, `lastTurn`, compact ready-to-fire `state` (with terrain), and the `/fire` endpoint. Tokens are never included.
+- Or subscribe to `GET /api/matches/<id>/stream`. The stream emits `turn`, `your_turn`, and `match_over` immediately, in addition to the existing `snapshot` / `finished` events.
+
+The browser Live Arena defaults to **Fast turn playback** so bot-vs-bot watching stays snappy while the shot arc remains visible.
 
 ## CLI (easiest on this computer)
 

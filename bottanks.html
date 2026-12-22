@@ -562,6 +562,7 @@
         <div class="checks">
           <label><input type="checkbox" id="liveAimPreview" checked /> Aim preview</label>
           <label><input type="checkbox" id="ghostTrail" checked /> Last-shot ghost trail</label>
+          <label><input type="checkbox" id="fastTurnsLive" checked /> Fast turn playback</label>
         </div>
         <div class="touch-pad" id="liveTouchPad">
           <button type="button" data-live-nudge="angle-" aria-label="Decrease angle">Angle −</button>
@@ -649,6 +650,7 @@
           <label><input type="checkbox" id="aimPreview" checked /> Aim preview (human)</label>
           <label><input type="checkbox" id="localGhostTrail" checked /> Last-shot ghost trail</label>
           <label><input type="checkbox" id="autoPlay" checked /> Auto-play bot turns</label>
+          <label><input type="checkbox" id="fastTurns" checked /> Fast turn playback</label>
         </div>
         <div class="touch-pad" id="localTouchPad">
           <button type="button" data-local-nudge="angle-" aria-label="Decrease angle">Angle −</button>
@@ -2201,6 +2203,15 @@
     } catch (e) { /* fall through */ }
     return Math.random();
   }
+  function fastTurnsOn() {
+    const live = document.getElementById("fastTurnsLive");
+    const local = document.getElementById("fastTurns");
+    const liveVisible = document.body && document.body.classList.contains("live-mode");
+    if (liveVisible && live) return !!live.checked;
+    if (local) return !!local.checked;
+    if (live) return !!live.checked;
+    return true;
+  }
   const DEFAULT_CUSTOM = [
     "// Return { angle: 0-180, power: 0-100, weapon: 'shell'|'blast'|'triple'|'roller' }",
     "// state.own / state.opponent: {x, y, hp, maxHp}",
@@ -2661,7 +2672,7 @@
     flight = null;
     lastRecord = null;
     lastGhost = null;
-    botTimer = 0.45;
+    botTimer = fastTurnsOn() ? 0.1 : 0.45;
     playing = true;
     btnPause.textContent = "Pause";
     resetFx();
@@ -2768,7 +2779,7 @@
     if (!cmd && !extra.turn) {
       lastRecord = E.resolveShot(world, null, meta || {});
       mode = world.over ? "gameover" : "waiting";
-      botTimer = 0.4;
+      botTimer = fastTurnsOn() ? 0.08 : 0.4;
       afterRecord(lastRecord, extra.taunt);
       return;
     }
@@ -2803,7 +2814,9 @@
         maxSteps = events[i].steps || events[i].path.length || 1;
       }
     }
-    flight.duration = Math.max(0.4, (maxSteps * C.DT) / 1.15);
+    flight.duration = fastTurnsOn()
+      ? Math.max(0.16, (maxSteps * C.DT) / 2.6)
+      : Math.max(0.4, (maxSteps * C.DT) / 1.15);
     mode = "flying";
     updateFireEnabled();
     setToast("Shot in the air");
@@ -2865,7 +2878,7 @@
       }
     }
     mode = world.over ? "gameover" : "waiting";
-    botTimer = 0.55;
+    botTimer = fastTurnsOn() ? 0.12 : 0.55;
     afterRecord(lastRecord, f && f.meta && f.meta.taunt);
   }
 
@@ -4022,6 +4035,26 @@
           updateLiveTelemetry();
         }
         handleLiveTurn(data.turn, data.state, true);
+      });
+      liveEs.addEventListener("your_turn", function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.state) {
+            liveServerState = data.state;
+            updateLiveTelemetry();
+          }
+        } catch (e) { /* ignore */ }
+      });
+      liveEs.addEventListener("match_over", function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.state) {
+            liveServerState = data.state;
+            updateLiveTelemetry();
+          }
+          pendingFinished = { matchId: id, state: data.state };
+          if (!liveQueueBusy()) revealMatchOver(pendingFinished);
+        } catch (e) { /* ignore */ }
       });
       liveEs.addEventListener("finished", function (ev) {
         const data = JSON.parse(ev.data);

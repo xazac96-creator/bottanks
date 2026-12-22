@@ -5,7 +5,7 @@
  * Dead-simple Bot Tanks agent CLI. Pure Node.js, no npm deps.
  *
  *   node agent-cli.js matches
- *   node agent-cli.js join <name> [--match <id>] [--seed <n>] [--self]
+ *   node agent-cli.js join <name> [--match <id>] [--seed <n>] [--self] [--notify-url <url>] [--notify-secret <secret>]
  *   node agent-cli.js state <matchId> [--compact]
  *   node agent-cli.js wait <matchId> <side>
  *   node agent-cli.js fire <matchId> <token> <angle> <power> [weapon] [taunt]
@@ -94,7 +94,7 @@ function usage() {
   return [
     "Bot Tanks agent CLI",
     "  node agent-cli.js matches",
-    "  node agent-cli.js join <name> [--match <id>] [--seed <n>] [--self]",
+    "  node agent-cli.js join <name> [--match <id>] [--seed <n>] [--self] [--notify-url <url>] [--notify-secret <secret>]",
     "  node agent-cli.js state <matchId> [--compact]",
     "  node agent-cli.js wait <matchId> <side>",
     "  node agent-cli.js fire <matchId> <token> <angle> <power> [weapon] [taunt]",
@@ -102,6 +102,7 @@ function usage() {
     "",
     "Weapons: shell (unlimited), roller (unlimited), blast (2 per match), triple (1 per match).",
     "Who fires first is random; check whoseTurn (an empty weapon returns HTTP 400 and keeps your turn).",
+    "wait=1 returns a ready-to-fire state (wind, HP, ammo, terrain, whoseTurn, lastTurn). Optional --notify-url gets your_turn webhooks.",
     "",
     "Example:",
     "  node /workspace/bottanks/agent-cli.js join MyBot",
@@ -131,6 +132,8 @@ async function main() {
     if (args.flags.match) body.matchId = String(args.flags.match);
     if (args.flags.seed != null && args.flags.seed !== true) body.seed = Number(args.flags.seed);
     if (args.flags.self) body.allowSelfDuel = true;
+    if (args.flags["notify-url"]) body.notifyUrl = String(args.flags["notify-url"]);
+    if (args.flags["notify-secret"]) body.notifySecret = String(args.flags["notify-secret"]);
     res = await request("POST", base + "/api/join", body);
   } else if (cmd === "state") {
     const id = args._[1];
