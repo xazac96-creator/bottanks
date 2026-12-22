@@ -1,6 +1,7 @@
 /**
  * Bot Tanks — shared simulation engine (Node + browser).
- * Turn-based artillery. Deterministic given a seed and bot decisions.
+ * Turn-based artillery. Terrain and wind are deterministic given a seed.
+ * Live shots may add a small server-chosen scatter on top of the aimed angle/power.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) {
@@ -19,8 +20,14 @@
   const SPEED_AT_MAX = 820; // px/s at power 100
   const TANK_RADIUS = 13;
   const PROJ_RADIUS = 3.5;
-  const TANK_HP = 100;
+  const TANK_HP = 250;
   const MAX_TURNS = 80; // 40 shots each
+  // Live-arena shot scatter. Small enough that a well-aimed shell still hits
+  // or splashes; large enough that a pixel-perfect solver cannot guarantee a
+  // max-damage hit every turn. Engine resolveShot applies scatter only when
+  // the caller passes it, so seeded sims stay deterministic.
+  const SCATTER_ANGLE_MAX = 0.55; // degrees, uniform in [-max, +max]
+  const SCATTER_POWER_MAX = 0.9; // power units, uniform in [-max, +max]
   const DT = 1 / 60;
   const BOT_TIME_LIMIT_MS = 25;
   const MUZZLE = TANK_RADIUS + 5;
@@ -65,7 +72,7 @@
   // Per-tank, per-match ammo caps. null = unlimited.
   // Balance: a near-perfect Triple Shot deals ~52-54 and a Big Blast up to 44,
   // so with triple x1 and blast x2 the best possible first two shots total
-  // at most 54 + 44 = 98 < 100 HP: no side can force a kill by its 2nd shot.
+  // at most 54 + 44 = 98. Tanks have 250 HP, so no side can force an early kill.
   const AMMO_CAPS = Object.freeze({
     shell: null,
     blast: 2,
@@ -151,6 +158,8 @@
     MAX_TURNS: MAX_TURNS,
     DT: DT,
     BOT_TIME_LIMIT_MS: BOT_TIME_LIMIT_MS,
+    SCATTER_ANGLE_MAX: SCATTER_ANGLE_MAX,
+    SCATTER_POWER_MAX: SCATTER_POWER_MAX,
   });
 
   function mulberry32(seed) {
@@ -399,6 +408,47 @@
       angle: clamp(angle, 0, 180),
       power: clamp(power, 0, MAX_POWER),
       weapon: weapon,
+    };
+  }
+
+  function scatterSpec() {
+    return Object.freeze({
+      angleMax: SCATTER_ANGLE_MAX,
+      powerMax: SCATTER_POWER_MAX,
+    });
+  }
+
+  // Uniform independent jitter. rng() must return a float in [0, 1).
+  function sampleScatter(rng) {
+    const r = typeof rng === "function" ? rng : Math.random;
+    const uA = Number(r());
+    const uP = Number(r());
+    const a = (isFinite(uA) ? clamp(uA, 0, 0.999999999999) : 0.5) * 2 - 1;
+    const p = (isFinite(uP) ? clamp(uP, 0, 0.999999999999) : 0.5) * 2 - 1;
+    return {
+      angle: a * SCATTER_ANGLE_MAX,
+      power: p * SCATTER_POWER_MAX,
+    };
+  }
+
+  function normalizeScatter(raw) {
+    if (!raw || typeof raw !== "object") return { angle: 0, power: 0 };
+    const angle = Number(raw.angle);
+    const power = Number(raw.power);
+    return {
+      angle: isFinite(angle) ? clamp(angle, -SCATTER_ANGLE_MAX, SCATTER_ANGLE_MAX) : 0,
+      power: isFinite(power) ? clamp(power, -SCATTER_POWER_MAX, SCATTER_POWER_MAX) : 0,
+    };
+  }
+
+  function applyShotScatter(cmd, scatter) {
+    const aimed = sanitizeCmd(cmd);
+    if (!aimed) return null;
+    const s = normalizeScatter(scatter);
+    return {
+      angle: clamp(aimed.angle + s.angle, 0, 180),
+      power: clamp(aimed.power + s.power, 0, MAX_POWER),
+      weapon: aimed.weapon,
     };
   }
 
@@ -651,6 +701,11 @@
       side: s.side,
       angle: s.angle,
       power: s.power,
+      aimedAngle: s.aimedAngle != null ? s.aimedAngle : s.angle,
+      aimedPower: s.aimedPower != null ? s.aimedPower : s.power,
+      actualAngle: s.actualAngle != null ? s.actualAngle : s.angle,
+      actualPower: s.actualPower != null ? s.actualPower : s.power,
+      scatter: s.scatter || { angle: 0, power: 0 },
       weapon: s.weapon,
       impactX: s.impactX,
       impactY: s.impactY,
@@ -696,6 +751,7 @@
       firstSide: world.firstSide || "left",
       wind: world.wind,
       gravity: world.gravity,
+      scatter: scatterSpec(),
       weapons: WEAPON_LIST,
       shotHistory: Object.freeze(ownHist),
       allShots: Object.freeze(all),
@@ -917,6 +973,11 @@
       side: side,
       angle: cmd ? cmd.angle : 0,
       power: cmd ? cmd.power : 0,
+      aimedAngle: cmd ? cmd.angle : 0,
+      aimedPower: cmd ? cmd.power : 0,
+      actualAngle: cmd ? cmd.angle : 0,
+      actualPower: cmd ? cmd.power : 0,
+      scatter: { angle: 0, power: 0 },
       weapon: cmd ? cmd.weapon : "shell",
       impactX: null,
       impactY: null,
@@ -963,7 +1024,19 @@
     const ammo = world[side].ammo;
     if (ammo && ammo[cmd.weapon] != null && ammo[cmd.weapon] > 0) ammo[cmd.weapon] -= 1;
     record.ammoAfter = { left: copyAmmo(world.left.ammo), right: copyAmmo(world.right.ammo) };
-    const events = projectilesFor(world, side, cmd, meta.path !== false);
+    let scatter = { angle: 0, power: 0 };
+    if (meta.scatter) scatter = normalizeScatter(meta.scatter);
+    else if (typeof meta.scatterRng === "function") scatter = sampleScatter(meta.scatterRng);
+    const fired = applyShotScatter(cmd, scatter) || cmd;
+    record.aimedAngle = cmd.angle;
+    record.aimedPower = cmd.power;
+    record.actualAngle = fired.angle;
+    record.actualPower = fired.power;
+    record.scatter = {
+      angle: fired.angle - cmd.angle,
+      power: fired.power - cmd.power,
+    };
+    const events = projectilesFor(world, side, fired, meta.path !== false);
     const dmg = applyImpacts(world, events);
     record.events = events;
     record.craters = dmg.craters || [];
@@ -1416,6 +1489,10 @@
     integrateProjectile: integrateProjectile,
     resolveShot: resolveShot,
     sanitizeCmd: sanitizeCmd,
+    scatterSpec: scatterSpec,
+    sampleScatter: sampleScatter,
+    normalizeScatter: normalizeScatter,
+    applyShotScatter: applyShotScatter,
     launchVelocity: launchVelocity,
     muzzlePos: muzzlePos,
     terrainAt: terrainAt,

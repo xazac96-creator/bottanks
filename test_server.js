@@ -184,7 +184,14 @@ function replayMatches(saved) {
   for (let i = 0; i < saved.turns.length; i++) {
     const t = saved.turns[i];
     if (world.side !== t.side) return "turn " + t.turnNumber + " side " + world.side + " != " + t.side;
-    const rec = engine.resolveShot(world, t.skipped ? null : { angle: t.angle, power: t.power, weapon: t.weapon }, { path: false });
+    const rec = engine.resolveShot(
+      world,
+      t.skipped ? null : { angle: t.angle, power: t.power, weapon: t.weapon },
+      { path: false, scatter: t.scatter || { angle: 0, power: 0 } }
+    );
+    if (!t.skipped && t.actualAngle != null && Math.abs(rec.actualAngle - t.actualAngle) > 1e-9) {
+      return "turn " + t.turnNumber + " actualAngle " + rec.actualAngle + " != " + t.actualAngle;
+    }
     if (Math.abs(rec.hpAfter.left - t.hpAfter.left) > 1e-9 || Math.abs(rec.hpAfter.right - t.hpAfter.right) > 1e-9) {
       return "turn " + t.turnNumber + " hp " + JSON.stringify(rec.hpAfter) + " != " + JSON.stringify(t.hpAfter);
     }
@@ -346,6 +353,15 @@ async function main() {
     if ((firstSide === "left" || firstSide === "right") && b.data.state.whoseTurn === firstSide) {
       pass("match start records random firstSide and whoseTurn", "firstSide=" + firstSide);
     } else fail("match start records random firstSide and whoseTurn", JSON.stringify(b.data.state && { f: b.data.state.firstSide, w: b.data.state.whoseTurn }));
+    const hp0 = b.data.state && b.data.state.players;
+    if (
+      hp0 && hp0.left && hp0.right &&
+      hp0.left.hp === 250 && hp0.left.maxHp === 250 &&
+      hp0.right.hp === 250 && hp0.right.maxHp === 250 &&
+      b.data.state.tankHp === 250
+    ) {
+      pass("live match starts at 250 HP", "tankHp=" + b.data.state.tankHp);
+    } else fail("live match starts at 250 HP", JSON.stringify(hp0 && { l: hp0.left, r: hp0.right, tankHp: b.data.state.tankHp }));
     const openerSide = firstSide === "right" ? "right" : "left";
     const waiterSide = openerSide === "left" ? "right" : "left";
     const sideTokens = { left: tokenA, right: tokenB };
@@ -375,13 +391,30 @@ async function main() {
     });
     if (fireA.status !== 200) fail("opening shot by firstSide", JSON.stringify(fireA.data));
     else pass("opening shot by firstSide", openerSide + " turn " + fireA.data.turn.turnNumber + " weapon " + fireA.data.turn.weapon + " taunt " + fireA.data.turn.taunt);
+    const scatterSpec = engine.scatterSpec();
+    const openTurn = fireA.data && fireA.data.turn;
+    const scatterOk =
+      fireA.status === 200 &&
+      openTurn &&
+      openTurn.aimedAngle === openTurn.angle &&
+      openTurn.aimedPower === openTurn.power &&
+      typeof openTurn.actualAngle === "number" &&
+      typeof openTurn.actualPower === "number" &&
+      openTurn.scatter &&
+      Math.abs(openTurn.scatter.angle) <= scatterSpec.angleMax + 1e-9 &&
+      Math.abs(openTurn.scatter.power) <= scatterSpec.powerMax + 1e-9 &&
+      Math.abs(openTurn.actualAngle - openTurn.aimedAngle - openTurn.scatter.angle) < 1e-9 &&
+      Math.abs(openTurn.actualPower - openTurn.aimedPower - openTurn.scatter.power) < 1e-9;
+    if (scatterOk) {
+      pass("live fire reports aimed vs actual angle/power and bounded scatter", "aimed " + openTurn.aimedAngle + "/" + openTurn.aimedPower + " actual " + openTurn.actualAngle.toFixed(3) + "/" + openTurn.actualPower.toFixed(3));
+    } else fail("live fire reports aimed vs actual angle/power and bounded scatter", JSON.stringify(openTurn).slice(0, 400));
     const waited = await waitP;
     if (waited.status === 200 && (waited.data.whoseTurn === waiterSide || waited.data.over)) {
       pass("long-poll wait=1 returns on turn change", "whoseTurn " + waited.data.whoseTurn + " lastTurn side " + (waited.data.lastTurn && waited.data.lastTurn.side));
     } else fail("long-poll wait=1 returns on turn change", "status " + waited.status + " " + JSON.stringify(waited.data).slice(0, 300));
 
     // SSE while we finish the duel
-    const ssePromise = listenSse("/api/matches/" + matchId + "/stream", 8000);
+    const ssePromise = listenSse("/api/matches/" + matchId + "/stream", 20000);
 
     const weapons = ["blast", "triple", "roller", "shell", "blast", "shell"];
     const solvers = { left: engine.createBot("solver"), right: engine.createBot("solver") };
@@ -632,9 +665,23 @@ async function main() {
         /ammo/i.test(specAmmo) && /out_of_ammo/.test(specAmmo) && /firstSide/.test(specAmmo)) {
       pass("help and OpenAPI document ammo + firstSide", "ok");
     } else fail("help and OpenAPI document ammo + firstSide", "help.ammo=" + JSON.stringify(helpAmmo.data.ammo));
+    if (
+      helpAmmo.data.tankHp === 250 &&
+      helpAmmo.data.scatter &&
+      helpAmmo.data.scatter.angleMax === engine.CONSTANTS.SCATTER_ANGLE_MAX &&
+      /scatter/i.test(JSON.stringify(helpAmmo.data)) &&
+      /250/.test(specAmmo) &&
+      /scatter/i.test(specAmmo) &&
+      /actualAngle/.test(specAmmo)
+    ) {
+      pass("help and OpenAPI document 250 HP and shot scatter", "ok");
+    } else fail("help and OpenAPI document 250 HP and shot scatter", JSON.stringify({ hp: helpAmmo.data.tankHp, scatter: helpAmmo.data.scatter }));
     if (home.raw.indexOf("First Shooter") >= 0 && home.raw.indexOf("syncLiveWeaponSelect") >= 0 && /ammo/i.test(home.raw)) {
       pass("browser UI shows ammo + first shooter in telemetry", "markers present");
     } else fail("browser UI shows ammo + first shooter in telemetry", "missing markers");
+    if (home.raw.indexOf("250 HP") >= 0 && home.raw.indexOf("TANK_HP = 250") >= 0 && /scatter/i.test(home.raw)) {
+      pass("browser UI shows 250 HP and scatter", "markers present");
+    } else fail("browser UI shows 250 HP and scatter", "missing 250 HP or scatter markers");
     const polishMarkers = ["btnMute", "btnLiveRematch", "Quick Rematch", "hudWind", "liveAimPreview", "ghostTrail", "Sound on"];
     const missingPolish = polishMarkers.filter(function (t) { return home.raw.indexOf(t) < 0; });
     if (missingPolish.length === 0) pass("browser UI has mute, rematch, HUD, preview, and ghost trail", polishMarkers.length + " markers");

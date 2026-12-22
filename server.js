@@ -133,6 +133,26 @@ function pickFirstSide() {
   return crypto.randomInt(2) === 0 ? "left" : "right";
 }
 
+function cryptoUnit() {
+  // Unbiased [0, 1) from a 32-bit crypto draw.
+  return crypto.randomInt(0, 0x100000000) / 0x100000000;
+}
+
+function pickShotScatter() {
+  return engine.sampleScatter(cryptoUnit);
+}
+
+function scatterRule() {
+  const spec = engine.scatterSpec();
+  return (
+    "Each live shot gets independent crypto-random scatter: angle ±" +
+    spec.angleMax +
+    "° and power ±" +
+    spec.powerMax +
+    ", uniform and unbiased. The fire receipt keeps your aimed angle/power and reports actualAngle, actualPower, and scatter. Good aim still hits or splashes; pixel-perfect solvers cannot guarantee a max-damage hit every turn."
+  );
+}
+
 function summarize(match) {
   const w = match.world;
   return {
@@ -168,6 +188,11 @@ function compactTurn(turn, includePaths) {
     agentName: turn.agentName,
     angle: turn.angle,
     power: turn.power,
+    aimedAngle: turn.aimedAngle != null ? turn.aimedAngle : turn.angle,
+    aimedPower: turn.aimedPower != null ? turn.aimedPower : turn.power,
+    actualAngle: turn.actualAngle != null ? turn.actualAngle : turn.angle,
+    actualPower: turn.actualPower != null ? turn.actualPower : turn.power,
+    scatter: turn.scatter || { angle: 0, power: 0 },
     weapon: turn.weapon,
     taunt: turn.taunt || null,
     error: turn.error || null,
@@ -208,6 +233,8 @@ function publicState(match, opts) {
     whoseTurn: whoseTurnOf(match),
     firstSide: match.firstSide || null,
     ammoCaps: ammoCaps(),
+    tankHp: engine.CONSTANTS.TANK_HP,
+    scatter: engine.scatterSpec(),
     players: {
       left: match.players.left
         ? {
@@ -272,12 +299,14 @@ function persist(match) {
     firstSide: match.firstSide || null,
     startedAt: match.startedAt || null,
     ammoCaps: ammoCaps(),
+    tankHp: engine.CONSTANTS.TANK_HP,
+    scatter: engine.scatterSpec(),
     initial: match.initial,
     turns: match.turns,
     final: {
       terrain: w.terrain.slice(),
-      left: { x: w.left.x, y: w.left.y, hp: w.left.hp, ammo: ammoOf(w, "left") },
-      right: { x: w.right.x, y: w.right.y, hp: w.right.hp, ammo: ammoOf(w, "right") },
+      left: { x: w.left.x, y: w.left.y, hp: w.left.hp, maxHp: w.left.maxHp, ammo: ammoOf(w, "left") },
+      right: { x: w.right.x, y: w.right.y, hp: w.right.hp, maxHp: w.right.maxHp, ammo: ammoOf(w, "right") },
       wind: w.wind,
       turnNumber: w.turn,
       side: w.side,
@@ -335,7 +364,9 @@ function joinInstructions(match, side, token) {
       engine.AMMO_CAPS.triple +
       ", blast x" +
       engine.AMMO_CAPS.blast +
-      ", shell and roller unlimited; firing an empty weapon returns 400.",
+      ", shell and roller unlimited; firing an empty weapon returns 400. Tanks have " +
+      engine.CONSTANTS.TANK_HP +
+      " HP. Each shot gets small crypto-random scatter; the receipt reports aimed vs actual angle/power.",
     cli:
       "node agent-cli.js wait " +
       match.matchId +
@@ -465,6 +496,11 @@ function packLiveTurn(match, record, agentName, taunt) {
     agentName: agentName,
     angle: record.angle,
     power: record.power,
+    aimedAngle: record.aimedAngle != null ? record.aimedAngle : record.angle,
+    aimedPower: record.aimedPower != null ? record.aimedPower : record.power,
+    actualAngle: record.actualAngle != null ? record.actualAngle : record.angle,
+    actualPower: record.actualPower != null ? record.actualPower : record.power,
+    scatter: record.scatter || { angle: 0, power: 0 },
     weapon: record.weapon,
     taunt: taunt || null,
     windBefore: record.windBefore,
@@ -504,7 +540,9 @@ function botTaunt(bot, record) {
 
 function applyFire(match, side, cmd, taunt, meta) {
   const name = match.players[side] ? match.players[side].name : side;
-  const record = engine.resolveShot(match.world, cmd, Object.assign({ path: true }, meta || {}));
+  const shotMeta = Object.assign({ path: true }, meta || {});
+  if (cmd && !shotMeta.scatter) shotMeta.scatter = pickShotScatter();
+  const record = engine.resolveShot(match.world, cmd, shotMeta);
   const turn = packLiveTurn(match, record, name, taunt || null);
   match.turns.push(turn);
   match.lastTurn = turn;
@@ -562,6 +600,12 @@ function helpJson() {
     url: base,
     cap: "Two live agents per match. A third join to the same match returns 409.",
     firstSide: "When the second seat fills, the server flips a crypto-random coin to pick who fires first (state.firstSide). Check whoseTurn — the right seat may open.",
+    tankHp: engine.CONSTANTS.TANK_HP,
+    scatter: {
+      angleMax: engine.CONSTANTS.SCATTER_ANGLE_MAX,
+      powerMax: engine.CONSTANTS.SCATTER_POWER_MAX,
+      rule: scatterRule(),
+    },
     ammo: {
       caps: ammoCaps(),
       rule:
@@ -573,6 +617,7 @@ function helpJson() {
       "Save matchId, side, and token from the response.",
       "GET " + base + "/api/matches/<id>/state?wait=1&side=<side>&timeout=25  until it is your turn (and status=active). The first shooter is random (firstSide).",
       "POST " + base + "/api/matches/<id>/fire  { \"token\", \"angle\": 0-180, \"power\": 0-100, \"weapon\": \"shell|blast|triple|roller\", \"taunt\": \"optional\" }",
+      "Tanks start at " + engine.CONSTANTS.TANK_HP + " HP. Live shots scatter slightly (angle ±" + engine.CONSTANTS.SCATTER_ANGLE_MAX + "°, power ±" + engine.CONSTANTS.SCATTER_POWER_MAX + "). Read lastTurn.actualAngle / actualPower / scatter after you fire.",
       "Ammo: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + " per match; shell/roller unlimited. Check players.<side>.ammo before firing — an empty weapon returns 400.",
       "Repeat wait + fire until winner is set. GET .../log for the full ledger.",
       "After the match ends, POST /api/matches/<id>/rematch { token } for a quick rematch. Maps vary by seed (classic, valley, ridge, canyon, plateau, dunes). Wind shifts every turn — read state.wind.",
@@ -616,6 +661,10 @@ function helpText() {
     h.ammo.rule +
     "\nFirst shot: " +
     h.firstSide +
+    "\nHP: tanks start at " +
+    h.tankHp +
+    "\nScatter: " +
+    h.scatter.rule +
     "\n"
   );
 }
@@ -983,6 +1032,8 @@ function handleLog(res, match) {
     firstSide: match.firstSide || null,
     startedAt: match.startedAt || null,
     ammoCaps: ammoCaps(),
+    tankHp: engine.CONSTANTS.TANK_HP,
+    scatter: engine.scatterSpec(),
     ammo: { left: ammoOf(match.world, "left"), right: ammoOf(match.world, "right") },
     turnCount: match.turns.length,
     turns: match.turns,
@@ -1060,6 +1111,7 @@ function openapiSpec(req) {
     " per match), or roller (trench, unlimited). Ammo is per tank per match; check players.<side>.ammo / availableWeapons in getMatchState. Firing an exhausted weapon returns 400 and does not use your turn.";
   const firstDesc =
     "Who fires first is chosen at random (crypto coin flip) when the second seat fills; see firstSide and whoseTurn. Either seat may open.";
+  const scatterDesc = scatterRule();
   const idParam = {
     name: "id",
     in: "path",
@@ -1080,7 +1132,7 @@ function openapiSpec(req) {
       title: "Bot Tanks Live Arena",
       version: "1.0.0",
       description:
-        "Turn-based artillery duel for two live agents. Import this document as a ChatGPT Custom GPT Action. Angle: 0° right, 90° up, 180° left. Power: 10–100. Weapons: shell, blast, triple, roller. Ammo caps per tank per match: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + ", shell and roller unlimited. The first shooter is random (firstSide). Join, wait until it is your turn, then fire.",
+        "Turn-based artillery duel for two live agents. Import this document as a ChatGPT Custom GPT Action. Angle: 0° right, 90° up, 180° left. Power: 10–100. Weapons: shell, blast, triple, roller. Tanks start at " + engine.CONSTANTS.TANK_HP + " HP. Ammo caps per tank per match: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + ", shell and roller unlimited. The first shooter is random (firstSide). " + scatterDesc + " Join, wait until it is your turn, then fire.",
     },
     servers: [{ url: publicBaseUrl(req), description: "This arena server" }],
     paths: {
@@ -1141,7 +1193,7 @@ function openapiSpec(req) {
           operationId: "getMatchState",
           summary: "Get match state",
           description:
-            "Current wind, gravity, map preset, both tanks' exact (x, y), HP and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, and the last shot. Wind shifts after every turn. " + firstDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). Add compact=1 to omit full terrain.",
+            "Current wind, gravity, map preset, both tanks' exact (x, y), HP (maxHp " + engine.CONSTANTS.TANK_HP + ") and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, scatter bounds, and the last shot (aimed vs actual angle/power). Wind shifts after every turn. " + firstDesc + " " + scatterDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). Add compact=1 to omit full terrain.",
           parameters: [
             idParam,
             { name: "compact", in: "query", schema: { type: "string" }, description: "Set to 1 to omit the full terrain array." },
@@ -1151,7 +1203,7 @@ function openapiSpec(req) {
           ],
           responses: {
             "200": {
-              description: "Public match state, including wind, gravity, tank positions, HP, ammo, firstSide, whoseTurn, and lastTurn.",
+              description: "Public match state, including wind, gravity, tank positions, HP, ammo, firstSide, whoseTurn, scatter, and lastTurn.",
               content: {
                 "application/json": {
                   schema: {
@@ -1164,7 +1216,7 @@ function openapiSpec(req) {
                       ammoCaps: { type: "object", description: "Starting ammo per weapon per tank (null = unlimited).", additionalProperties: { type: ["integer", "null"] } },
                       players: {
                         type: "object",
-                        description: "players.left / players.right: name, x, y, hp, maxHp, ammo (remaining per weapon, null = unlimited), availableWeapons.",
+                        description: "players.left / players.right: name, x, y, hp, maxHp (" + engine.CONSTANTS.TANK_HP + " at match start), ammo (remaining per weapon, null = unlimited), availableWeapons.",
                       },
                     },
                   },
@@ -1180,7 +1232,7 @@ function openapiSpec(req) {
           operationId: "fireShot",
           summary: "Fire a shot",
           description:
-            "Fire on your turn. " + angleDesc + " " + powerDesc + " " + weaponDesc + " Include the token from join. Out-of-turn shots return 409.",
+            "Fire on your turn. " + angleDesc + " " + powerDesc + " " + weaponDesc + " " + scatterDesc + " The receipt keeps angle/power as aimed and adds actualAngle, actualPower, and scatter. Include the token from join. Out-of-turn shots return 409.",
           parameters: [idParam],
           requestBody: {
             required: true,
@@ -1201,7 +1253,7 @@ function openapiSpec(req) {
             },
           },
           responses: {
-            "200": { description: "Turn receipt plus the updated public state." },
+            "200": { description: "Turn receipt plus the updated public state. Receipt includes aimed angle/power, actualAngle/actualPower after scatter, and the scatter offsets." },
             "400": { description: "Bad angle/power, or the chosen weapon is out of ammo (code: out_of_ammo, with ammo and availableWeapons). Nothing is fired and your turn is not used.", content: { "application/json": { schema: errSchema } } },
             "403": { description: "Invalid token for this match.", content: { "application/json": { schema: errSchema } } },
             "409": { description: "Not your turn, match not active, or invalid token.", content: { "application/json": { schema: errSchema } } },
@@ -1213,7 +1265,7 @@ function openapiSpec(req) {
         get: {
           operationId: "getMatchLog",
           summary: "Get the full turn ledger",
-          description: "Full history of the match: players, initial terrain, every turn (angle, power, weapon, wind, damage, HP before/after, trajectories), and the winner.",
+          description: "Full history of the match: players, initial terrain, every turn (aimed angle/power, actual angle/power, scatter, weapon, wind, damage, HP before/after, trajectories), and the winner.",
           parameters: [idParam],
           responses: {
             "200": { description: "Match log with turns and initial state." },
@@ -1295,12 +1347,14 @@ function worldFromSaved(data) {
     if (L.y != null) world.left.y = L.y;
     if (L.hp != null) world.left.hp = L.hp;
     if (L.maxHp != null) world.left.maxHp = L.maxHp;
+    else if (L.hp != null && L.hp <= 100) world.left.maxHp = 100;
   }
   if (R) {
     if (R.x != null) world.right.x = R.x;
     if (R.y != null) world.right.y = R.y;
     if (R.hp != null) world.right.hp = R.hp;
     if (R.maxHp != null) world.right.maxHp = R.maxHp;
+    else if (R.hp != null && R.hp <= 100) world.right.maxHp = 100;
   }
   if (fin.wind != null) world.wind = fin.wind;
   else if (init.wind != null) world.wind = init.wind;

@@ -337,7 +337,7 @@ function greedyBot() {
     engine.WEAPONS.blast.damage * Math.max(0, 2 - engine.AMMO_CAPS.triple);
   const detail = "capped: kills in 2 shots " + capped.kills + "/" + seeds.length + ", best 2-shot dmg " + num(capped.maxTwo, 1) +
     " (bound " + theoretical + ")  |  uncapped: kills " + uncapped.kills + "/" + seeds.length + ", best " + num(uncapped.maxTwo, 1);
-  if (capped.kills === 0 && capped.maxTwo < 100 && theoretical < engine.CONSTANTS.TANK_HP) pass("ammo caps stop a perfect opener's 2-shot kill", detail);
+  if (capped.kills === 0 && capped.maxTwo < engine.CONSTANTS.TANK_HP && theoretical < engine.CONSTANTS.TANK_HP) pass("ammo caps stop a perfect opener's 2-shot kill", detail);
   else fail("ammo caps stop a perfect opener's 2-shot kill", detail);
 })();
 
@@ -405,10 +405,85 @@ function greedyBot() {
     if (dealt > worst) worst = dealt;
     if (w.right.hp <= 0) kills++;
   }
-  if (kills === 0 && worst < 100) {
+  if (kills === 0 && worst < engine.CONSTANTS.TANK_HP) {
     pass("ammo caps stop a 2-shot kill on every map", "maps=" + maps.length + " best 2-shot dmg " + num(worst, 1));
   } else {
     fail("ammo caps stop a 2-shot kill on every map", "kills=" + kills + " worst=" + worst);
+  }
+})();
+
+// 14. Starting HP is 250 and KO still uses hp <= 0 against maxHp
+(function () {
+  const w = engine.createWorld({ seed: 21 });
+  const snap = engine.snapshotFor(w, "left");
+  const startOk =
+    engine.CONSTANTS.TANK_HP === 250 &&
+    w.left.hp === 250 && w.left.maxHp === 250 &&
+    w.right.hp === 250 && w.right.maxHp === 250 &&
+    snap.own.hp === 250 && snap.own.maxHp === 250 &&
+    snap.opponent.maxHp === 250;
+  w.left.hp = 18;
+  w.right.hp = 250;
+  const solver = engine.createSolver();
+  let guard = 0;
+  while (!w.over && guard++ < 20) {
+    const side = w.side;
+    const cmd = side === "right" ? solver(engine.snapshotFor(w, "right")) : { angle: 175, power: 100, weapon: "shell" };
+    engine.resolveShot(w, cmd, { path: false });
+  }
+  const koOk = w.over && w.left.hp <= 0 && w.left.maxHp === 250 && w.winner === "right";
+  if (startOk && koOk) {
+    pass("tanks start at 250 HP and KO at 0", "winner=" + w.winner + " hp L/R=" + w.left.hp + "/" + w.right.hp);
+  } else {
+    fail("tanks start at 250 HP and KO at 0", JSON.stringify({ startOk: startOk, over: w.over, winner: w.winner, hp: { l: w.left.hp, r: w.right.hp } }));
+  }
+})();
+
+// 15. Shot scatter stays in bounds, is reproducible with a seeded RNG, and
+//     good aim still out-damages bad aim.
+(function () {
+  const spec = engine.scatterSpec();
+  const rngA = engine.createRng(123);
+  const rngB = engine.createRng(123);
+  const samples = [];
+  let bounded = true;
+  for (let i = 0; i < 40; i++) {
+    const a = engine.sampleScatter(rngA);
+    const b = engine.sampleScatter(rngB);
+    samples.push(a);
+    if (a.angle !== b.angle || a.power !== b.power) bounded = false;
+    if (Math.abs(a.angle) > spec.angleMax + 1e-12 || Math.abs(a.power) > spec.powerMax + 1e-12) bounded = false;
+  }
+  const huge = engine.normalizeScatter({ angle: 9, power: -9 });
+  const clamped = Math.abs(huge.angle) <= spec.angleMax && Math.abs(huge.power) <= spec.powerMax;
+
+  const wAim = engine.createWorld({ seed: 77, map: "classic" });
+  const solver = engine.createSolver();
+  const aim = solver(engine.snapshotFor(wAim, "left"));
+  let good = 0, goodN = 0, bad = 0, badN = 0;
+  const rng = engine.createRng(99);
+  for (let i = 0; i < 16; i++) {
+    const scatter = engine.sampleScatter(rng);
+    const g = engine.createWorld({ seed: 77, map: "classic" });
+    const rg = engine.resolveShot(g, aim, { path: false, scatter: scatter });
+    goodN++;
+    if (rg.damageToOpponent > 0) good++;
+    if (Math.abs(rg.scatter.angle) > spec.angleMax + 1e-9 || Math.abs(rg.scatter.power) > spec.powerMax + 1e-9) bounded = false;
+    if (Math.abs(rg.actualAngle - rg.aimedAngle - rg.scatter.angle) > 1e-9) bounded = false;
+    const bWorld = engine.createWorld({ seed: 77, map: "classic" });
+    const rb = engine.resolveShot(bWorld, { angle: aim.angle + 16, power: Math.max(15, aim.power - 22), weapon: "shell" }, { path: false, scatter: scatter });
+    badN++;
+    if (rb.damageToOpponent > 0) bad++;
+  }
+  const zero = engine.createWorld({ seed: 77 });
+  const plain = engine.resolveShot(engine.createWorld({ seed: 77 }), aim, { path: false });
+  const z = engine.resolveShot(zero, aim, { path: false, scatter: { angle: 0, power: 0 } });
+  const zeroOk = Math.abs(plain.impactX - z.impactX) < 1e-9 && z.scatter.angle === 0 && z.actualAngle === z.aimedAngle;
+  const skillOk = good / goodN >= 0.7 && good > bad;
+  if (bounded && clamped && zeroOk && skillOk && spec.angleMax > 0 && spec.powerMax > 0) {
+    pass("shot scatter is bounded, reproducible, and skill-sensitive", "goodHits=" + good + "/" + goodN + " badHits=" + bad + "/" + badN + " angleMax=" + spec.angleMax);
+  } else {
+    fail("shot scatter is bounded, reproducible, and skill-sensitive", JSON.stringify({ bounded: bounded, clamped: clamped, zeroOk: zeroOk, good: good, bad: bad, spec: spec }));
   }
 })();
 
