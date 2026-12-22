@@ -176,7 +176,11 @@ function snapFromState(state, side) {
 // Re-simulate a saved match from its seed + firstSide + recorded shots and
 // check every turn's HP and ammo match the ledger.
 function replayMatches(saved) {
-  const world = engine.createWorld({ seed: saved.seed, firstSide: saved.firstSide || "left" });
+  const world = engine.createWorld({
+    seed: saved.seed,
+    firstSide: saved.firstSide || "left",
+    map: saved.map || (saved.initial && saved.initial.map) || "classic",
+  });
   for (let i = 0; i < saved.turns.length; i++) {
     const t = saved.turns[i];
     if (world.side !== t.side) return "turn " + t.turnNumber + " side " + world.side + " != " + t.side;
@@ -547,6 +551,81 @@ async function main() {
       pass("saved matches replay exactly (seed + firstSide + shots)", "m_ammo turns=" + savedAmmo.turns.length + ", duel turns=" + log.data.turns.length);
     } else fail("saved matches replay exactly (seed + firstSide + shots)", (rpErr || "") + " | " + (rpErr2 || ""));
 
+    const mapState = await request("GET", "/api/matches/" + matchId + "/state?compact=1");
+    const mapLog = await request("GET", "/api/matches/" + matchId + "/log");
+    const mapSaved = JSON.parse(fs.readFileSync(savedPath, "utf8"));
+    const mapOk =
+      mapState.status === 200 &&
+      engine.MAP_IDS.indexOf(mapState.data.map) >= 0 &&
+      mapState.data.mapName &&
+      typeof mapState.data.wind === "number" &&
+      mapState.data.windMax === engine.CONSTANTS.WIND_MAX &&
+      mapLog.data.map === mapState.data.map &&
+      mapSaved.map === mapState.data.map &&
+      mapSaved.initial && mapSaved.initial.map === mapState.data.map;
+    if (mapOk) pass("state/log/save expose map preset and windMax", mapState.data.map + " / " + mapState.data.mapName);
+    else fail("state/log/save expose map preset and windMax", JSON.stringify({ state: mapState.data && { map: mapState.data.map, mapName: mapState.data.mapName, wind: mapState.data.wind, windMax: mapState.data.windMax }, log: mapLog.data && mapLog.data.map, saved: mapSaved.map }));
+
+    const seededMaps = {};
+    for (let i = 0; i < 6; i++) {
+      const id = "m_map_" + i;
+      const joined = await request("POST", "/api/join", { name: "MapA" + i, matchId: id, seed: i });
+      seededMaps[joined.data.state.map] = true;
+    }
+    const mapKinds = Object.keys(seededMaps);
+    if (mapKinds.length >= 4) pass("seeded live matches pick varied map presets", mapKinds.join(","));
+    else fail("seeded live matches pick varied map presets", mapKinds.join(","));
+
+    const rmJoinA = await request("POST", "/api/join", { name: "RematchA", matchId: "m_rematch_src", seed: 8 });
+    const rmBot = await request("POST", "/api/matches/m_rematch_src/add-bot", { bot: "naive", name: "RematchBot" });
+    const rmTok = rmJoinA.data.token;
+    const rmEarly = await request("POST", "/api/matches/m_rematch_src/rematch", { token: rmTok });
+    let rmState = (await request("GET", "/api/matches/m_rematch_src/state")).data;
+    let rmGuard = 0;
+    while (rmState && !rmState.over && rmGuard++ < 80) {
+      if (rmState.whoseTurn !== "left") break;
+      const fired = await request("POST", "/api/matches/m_rematch_src/fire", Object.assign({ token: rmTok }, offscreen("left", "shell")));
+      if (fired.status !== 200) break;
+      rmState = fired.data.state;
+    }
+    // If the bot opened, keep firing until the match ends or left can shoot.
+    rmGuard = 0;
+    rmState = (await request("GET", "/api/matches/m_rematch_src/state")).data;
+    while (rmState && !rmState.over && rmGuard++ < 80) {
+      if (rmState.whoseTurn === "left") {
+        const fired = await request("POST", "/api/matches/m_rematch_src/fire", {
+          token: rmTok, angle: 50, power: 80, weapon: "shell",
+        });
+        if (fired.status !== 200) break;
+        rmState = fired.data.state;
+      } else {
+        await new Promise(function (r) { setTimeout(r, 30); });
+        rmState = (await request("GET", "/api/matches/m_rematch_src/state")).data;
+      }
+    }
+    const rm = await request("POST", "/api/matches/m_rematch_src/rematch", { token: rmTok });
+    const rmAgain = await request("POST", "/api/matches/m_rematch_src/rematch", { token: rmTok });
+    const rmBad = await request("POST", "/api/matches/m_rematch_src/rematch", { token: "nope" });
+    const rematchOk =
+      rmJoinA.status === 201 &&
+      rmBot.status === 200 &&
+      rmEarly.status === 409 &&
+      rmState && rmState.over &&
+      rm.status === 200 &&
+      rm.data.matchId &&
+      rm.data.matchId !== "m_rematch_src" &&
+      rm.data.side === "left" &&
+      rm.data.token &&
+      rm.data.rematchOf === "m_rematch_src" &&
+      rm.data.state &&
+      rm.data.state.players.right &&
+      rm.data.state.players.right.kind === "bot" &&
+      rmAgain.status === 200 &&
+      rmAgain.data.token === rm.data.token &&
+      rmBad.status === 403;
+    if (rematchOk) pass("quick rematch reseats the player and bot", rm.data.matchId + " status=" + rm.data.status);
+    else fail("quick rematch reseats the player and bot", JSON.stringify({ early: rmEarly.status, over: rmState && rmState.over, rm: rm.status, body: rm.data, again: rmAgain.data && rmAgain.data.token, bad: rmBad.status }).slice(0, 500));
+
     const helpAmmo = await request("GET", "/api/help");
     const specAmmo = JSON.stringify((await request("GET", "/openapi.json")).data);
     if (helpAmmo.data.ammo && helpAmmo.data.ammo.caps.triple === 1 && /firstSide/.test(JSON.stringify(helpAmmo.data)) &&
@@ -556,6 +635,10 @@ async function main() {
     if (home.raw.indexOf("First Shooter") >= 0 && home.raw.indexOf("syncLiveWeaponSelect") >= 0 && /ammo/i.test(home.raw)) {
       pass("browser UI shows ammo + first shooter in telemetry", "markers present");
     } else fail("browser UI shows ammo + first shooter in telemetry", "missing markers");
+    const polishMarkers = ["btnMute", "btnLiveRematch", "Quick Rematch", "hudWind", "liveAimPreview", "ghostTrail", "Sound on"];
+    const missingPolish = polishMarkers.filter(function (t) { return home.raw.indexOf(t) < 0; });
+    if (missingPolish.length === 0) pass("browser UI has mute, rematch, HUD, preview, and ghost trail", polishMarkers.length + " markers");
+    else fail("browser UI has mute, rematch, HUD, preview, and ghost trail", "missing " + missingPolish.join(", "));
 
     // agent-cli
     const cliMatches = await cli("matches");

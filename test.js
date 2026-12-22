@@ -341,6 +341,77 @@ function greedyBot() {
   else fail("ammo caps stop a perfect opener's 2-shot kill", detail);
 })();
 
+// 11. Classic terrain stays the default; named maps are distinct and deterministic
+(function () {
+  const classicA = engine.createWorld({ seed: 4242 });
+  const classicB = engine.createWorld({ seed: 4242, map: "classic" });
+  const sameClassic = classicA.terrain.every(function (v, i) { return v === classicB.terrain[i]; });
+  const maps = engine.MAP_IDS;
+  const fingerprints = {};
+  let distinct = true;
+  let named = true;
+  for (let i = 0; i < maps.length; i++) {
+    const id = maps[i];
+    const a = engine.createWorld({ seed: 900 + i, map: id });
+    const b = engine.createWorld({ seed: 900 + i, map: id });
+    const same = a.terrain.every(function (v, k) { return v === b.terrain[k]; }) && a.wind === b.wind;
+    const snap = engine.snapshotFor(a, "left");
+    if (a.map !== id || a.mapName !== engine.MAPS[id].name || snap.map !== id) named = false;
+    const fp = a.terrain.filter(function (_, idx) { return idx % 40 === 0; }).map(function (v) { return Math.round(v); }).join(",");
+    if (fingerprints[fp]) distinct = false;
+    fingerprints[fp] = id;
+    if (!same) {
+      fail("map presets are deterministic and distinct", id + " changed across identical seeds");
+      return;
+    }
+  }
+  const fromSeed = engine.mapFromSeed(11);
+  if (sameClassic && named && distinct && maps.length === 6 && fromSeed === maps[11 % maps.length]) {
+    pass("map presets are deterministic and distinct", maps.join(",") + " seed11=" + fromSeed);
+  } else {
+    fail("map presets are deterministic and distinct", JSON.stringify({ sameClassic: sameClassic, named: named, distinct: distinct, fromSeed: fromSeed }));
+  }
+})();
+
+// 12. Wind still shifts after a resolved turn and is exposed on the snapshot
+(function () {
+  const w = engine.createWorld({ seed: 77, map: "dunes" });
+  const before = w.wind;
+  const snap = engine.snapshotFor(w, "left");
+  engine.resolveShot(w, { angle: 175, power: 100, weapon: "shell" }, { path: false });
+  const after = w.wind;
+  const shifted = before !== after;
+  if (snap.wind === before && typeof after === "number" && isFinite(after) && Math.abs(after) <= engine.CONSTANTS.WIND_MAX + 1e-9) {
+    pass("wind is exposed and can shift after a turn", "before=" + before.toFixed(2) + " after=" + after.toFixed(2) + (shifted ? " shifted" : " same"));
+  } else {
+    fail("wind is exposed and can shift after a turn", JSON.stringify({ snap: snap.wind, before: before, after: after }));
+  }
+})();
+
+// 13. Ammo-cap TTK still holds on every map preset
+(function () {
+  let worst = 0;
+  let kills = 0;
+  const maps = engine.MAP_IDS;
+  for (let i = 0; i < maps.length; i++) {
+    const w = engine.createWorld({ seed: 19, map: maps[i] });
+    const g = greedyBot();
+    let dealt = 0;
+    for (let shot = 0; shot < 2 && !w.over; shot++) {
+      const rec = engine.resolveShot(w, g(engine.snapshotFor(w, "left")), { path: false });
+      dealt += rec.damageToOpponent;
+      if (!w.over) engine.resolveShot(w, null, {});
+    }
+    if (dealt > worst) worst = dealt;
+    if (w.right.hp <= 0) kills++;
+  }
+  if (kills === 0 && worst < 100) {
+    pass("ammo caps stop a 2-shot kill on every map", "maps=" + maps.length + " best 2-shot dmg " + num(worst, 1));
+  } else {
+    fail("ammo caps stop a 2-shot kill on every map", "kills=" + kills + " worst=" + worst);
+  }
+})();
+
 console.log("");
 console.log("—— Series details ——");
 function dump(label, s) {

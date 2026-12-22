@@ -75,6 +75,18 @@
 
   const WEAPON_IDS = Object.freeze(["shell", "blast", "triple", "roller"]);
 
+  // Named terrain presets. "classic" is the original generator and stays the
+  // default so existing seeds, bots, and tests keep the same hills.
+  const MAP_IDS = Object.freeze(["classic", "valley", "ridge", "canyon", "plateau", "dunes"]);
+  const MAPS = Object.freeze({
+    classic: Object.freeze({ id: "classic", name: "Classic Hills", blurb: "Rolling hills with a central dip." }),
+    valley: Object.freeze({ id: "valley", name: "Deep Valley", blurb: "High rims around a low basin." }),
+    ridge: Object.freeze({ id: "ridge", name: "Central Ridge", blurb: "A high spine between the tanks." }),
+    canyon: Object.freeze({ id: "canyon", name: "Twin Canyons", blurb: "Steep walls and a sunken floor." }),
+    plateau: Object.freeze({ id: "plateau", name: "High Plateau", blurb: "A raised table in the middle of the field." }),
+    dunes: Object.freeze({ id: "dunes", name: "Wind Dunes", blurb: "Long rolling dunes that catch low shots." }),
+  });
+
   const WEAPON_LIST = Object.freeze(
     WEAPON_IDS.map(function (id) {
       const w = WEAPONS[id];
@@ -175,7 +187,41 @@
     return terrain[i] * (1 - t) + terrain[i + 1] * t;
   }
 
-  function generateTerrain(width, height, rng) {
+  function normalizeMap(id) {
+    const key = String(id || "").toLowerCase().replace(/[^a-z]/g, "");
+    if (key === "twin" || key === "twinpeaks" || key === "peaks") return "ridge";
+    if (key === "hills" || key === "default") return "classic";
+    return MAPS[key] ? key : null;
+  }
+
+  function mapFromSeed(seed) {
+    const s = (seed == null ? 1 : seed) >>> 0;
+    return MAP_IDS[s % MAP_IDS.length];
+  }
+
+  function mapInfo(id) {
+    const key = normalizeMap(id) || "classic";
+    return MAPS[key];
+  }
+
+  function clampTerrain(h, height) {
+    const minH = height * 0.3;
+    const maxH = height * 0.82;
+    for (let i = 0; i < h.length; i++) h[i] = clamp(h[i], minH, maxH);
+    return h;
+  }
+
+  function smoothTerrain(h, passes) {
+    const width = h.length;
+    for (let pass = 0; pass < passes; pass++) {
+      const c = h.slice();
+      for (let i = 1; i < width - 1; i++) {
+        h[i] = c[i] * 0.5 + c[i - 1] * 0.25 + c[i + 1] * 0.25;
+      }
+    }
+  }
+
+  function generateClassicTerrain(width, height, rng) {
     const h = new Array(width);
     h[0] = height * 0.58 + (rng() - 0.5) * 40;
     const step = 3.8 + rng() * 2.2;
@@ -183,12 +229,7 @@
       h[i] = h[i - 1] + (rng() - 0.5) * step;
     }
     // Smooth
-    for (let pass = 0; pass < 6; pass++) {
-      const c = h.slice();
-      for (let i = 1; i < width - 1; i++) {
-        h[i] = c[i] * 0.5 + c[i - 1] * 0.25 + c[i + 1] * 0.25;
-      }
-    }
+    smoothTerrain(h, 6);
     // Central valley, slight side hills
     const valleyAmp = height * (0.07 + rng() * 0.02);
     for (let i = 0; i < width; i++) {
@@ -204,12 +245,97 @@
       const d = (i - bumpX) / bumpW;
       h[i] -= Math.exp(-d * d) * bumpA;
     }
-    const minH = height * 0.3;
-    const maxH = height * 0.82;
+    return clampTerrain(h, height);
+  }
+
+  function generateValleyTerrain(width, height, rng) {
+    const h = new Array(width);
+    const floor = height * (0.68 + rng() * 0.06);
+    const rim = height * (0.34 + rng() * 0.05);
     for (let i = 0; i < width; i++) {
-      h[i] = clamp(h[i], minH, maxH);
+      const u = i / (width - 1);
+      const bowl = Math.sin(u * Math.PI);
+      h[i] = rim + (floor - rim) * bowl + (rng() - 0.5) * 6;
     }
-    return h;
+    smoothTerrain(h, 4);
+    return clampTerrain(h, height);
+  }
+
+  function generateRidgeTerrain(width, height, rng) {
+    const h = new Array(width);
+    const base = height * (0.62 + rng() * 0.04);
+    const peak = height * (0.34 + rng() * 0.05);
+    const peakX = width * (0.46 + rng() * 0.08);
+    const peakW = width * (0.12 + rng() * 0.05);
+    for (let i = 0; i < width; i++) {
+      const d = (i - peakX) / peakW;
+      h[i] = base - Math.exp(-d * d) * (base - peak) + (rng() - 0.5) * 5;
+    }
+    smoothTerrain(h, 5);
+    return clampTerrain(h, height);
+  }
+
+  function generateCanyonTerrain(width, height, rng) {
+    const h = new Array(width);
+    const wall = height * (0.36 + rng() * 0.04);
+    const floor = height * (0.72 + rng() * 0.05);
+    const leftWall = width * (0.28 + rng() * 0.04);
+    const rightWall = width * (0.68 + rng() * 0.04);
+    const blend = 28 + rng() * 16;
+    for (let i = 0; i < width; i++) {
+      let y = wall;
+      if (i > leftWall && i < rightWall) y = floor;
+      const dl = Math.abs(i - leftWall);
+      const dr = Math.abs(i - rightWall);
+      if (dl < blend) y = lerp(wall, floor, clamp((i - (leftWall - blend)) / (blend * 2), 0, 1));
+      if (dr < blend) y = lerp(floor, wall, clamp((i - (rightWall - blend)) / (blend * 2), 0, 1));
+      h[i] = y + (rng() - 0.5) * 4;
+    }
+    smoothTerrain(h, 3);
+    return clampTerrain(h, height);
+  }
+
+  function generatePlateauTerrain(width, height, rng) {
+    const h = new Array(width);
+    const side = height * (0.64 + rng() * 0.04);
+    const top = height * (0.4 + rng() * 0.05);
+    const left = width * (0.32 + rng() * 0.03);
+    const right = width * (0.65 + rng() * 0.03);
+    const blend = 36 + rng() * 18;
+    for (let i = 0; i < width; i++) {
+      let y = side;
+      if (i >= left && i <= right) y = top;
+      else if (i > left - blend && i < left) y = lerp(side, top, (i - (left - blend)) / blend);
+      else if (i > right && i < right + blend) y = lerp(top, side, (i - right) / blend);
+      h[i] = y + (rng() - 0.5) * 4;
+    }
+    smoothTerrain(h, 3);
+    return clampTerrain(h, height);
+  }
+
+  function generateDunesTerrain(width, height, rng) {
+    const h = new Array(width);
+    const base = height * (0.56 + rng() * 0.04);
+    const amp1 = height * (0.08 + rng() * 0.03);
+    const amp2 = height * (0.04 + rng() * 0.02);
+    const phase = rng() * Math.PI * 2;
+    const freq = 2.2 + rng() * 0.8;
+    for (let i = 0; i < width; i++) {
+      const u = i / (width - 1);
+      h[i] = base + Math.sin(u * Math.PI * freq + phase) * amp1 + Math.sin(u * Math.PI * (freq * 2.1) + phase * 0.7) * amp2;
+    }
+    smoothTerrain(h, 2);
+    return clampTerrain(h, height);
+  }
+
+  function generateTerrain(width, height, rng, mapId) {
+    const map = normalizeMap(mapId) || "classic";
+    if (map === "valley") return generateValleyTerrain(width, height, rng);
+    if (map === "ridge") return generateRidgeTerrain(width, height, rng);
+    if (map === "canyon") return generateCanyonTerrain(width, height, rng);
+    if (map === "plateau") return generatePlateauTerrain(width, height, rng);
+    if (map === "dunes") return generateDunesTerrain(width, height, rng);
+    return generateClassicTerrain(width, height, rng);
   }
 
   function flattenPlatform(terrain, x, radius) {
@@ -550,6 +676,8 @@
     const snap = {
       terrain: Object.freeze(world.terrain.slice()),
       field: Object.freeze({ width: world.width, height: world.height }),
+      map: world.map || "classic",
+      mapName: world.mapName || MAPS.classic.name,
       own: Object.freeze({
         x: own.x,
         y: own.y,
@@ -639,7 +767,8 @@
     const rng = mulberry32(seed === 0 ? 1 : seed);
     const width = opts.width || WIDTH;
     const height = opts.height || HEIGHT;
-    const terrain = generateTerrain(width, height, rng);
+    const map = normalizeMap(opts.map) || "classic";
+    const terrain = generateTerrain(width, height, rng, map);
     const leftX = clamp(Math.round(width * 0.11 + (rng() - 0.5) * 24), 40, 140);
     const rightX = clamp(
       Math.round(width * 0.89 + (rng() - 0.5) * 24),
@@ -657,6 +786,8 @@
       rng: rng,
       width: width,
       height: height,
+      map: map,
+      mapName: MAPS[map].name,
       terrain: terrain,
       gravity: GRAVITY,
       wind: pickWind(rng),
@@ -1209,6 +1340,7 @@
           opts.firstSide === "alternate"
             ? i % 2 === 0 ? "left" : "right"
             : opts.firstSide,
+        map: opts.map,
       });
       wins[res.winner]++;
       errors.left += res.errors.left;
@@ -1257,6 +1389,11 @@
     WEAPON_LIST: WEAPON_LIST,
     WEAPON_IDS: WEAPON_IDS,
     AMMO_CAPS: AMMO_CAPS,
+    MAP_IDS: MAP_IDS,
+    MAPS: MAPS,
+    normalizeMap: normalizeMap,
+    mapFromSeed: mapFromSeed,
+    mapInfo: mapInfo,
     initialAmmo: initialAmmo,
     hasAmmo: hasAmmo,
     availableWeapons: availableWeapons,

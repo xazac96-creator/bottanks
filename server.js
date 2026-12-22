@@ -139,6 +139,10 @@ function summarize(match) {
     matchId: match.matchId,
     status: match.status,
     seed: match.seed,
+    map: w.map || match.map || "classic",
+    mapName: w.mapName || (engine.mapInfo(w.map || match.map) || engine.MAPS.classic).name,
+    rematchOf: match.rematchOf || null,
+    rematchId: match.rematchId || null,
     firstSide: match.firstSide || null,
     players: {
       left: publicPlayer(match.players.left),
@@ -196,6 +200,10 @@ function publicState(match, opts) {
     matchId: match.matchId,
     status: match.status,
     seed: match.seed,
+    map: w.map || match.map || "classic",
+    mapName: w.mapName || (engine.mapInfo(w.map || match.map) || engine.MAPS.classic).name,
+    rematchOf: match.rematchOf || null,
+    rematchId: match.rematchId || null,
     turnNumber: w.turn,
     whoseTurn: whoseTurnOf(match),
     firstSide: match.firstSide || null,
@@ -227,6 +235,7 @@ function publicState(match, opts) {
         : null,
     },
     wind: w.wind,
+    windMax: engine.CONSTANTS.WIND_MAX,
     gravity: w.gravity,
     field: { width: w.width, height: w.height },
     weapons: engine.WEAPON_LIST,
@@ -248,6 +257,10 @@ function persist(match) {
     matchId: match.matchId,
     status: match.status,
     seed: match.seed,
+    map: match.map || w.map || "classic",
+    mapName: w.mapName || (engine.mapInfo(match.map) || engine.MAPS.classic).name,
+    rematchOf: match.rematchOf || null,
+    rematchId: match.rematchId || null,
     createdAt: match.createdAt,
     updatedAt: match.updatedAt,
     finishedAt: match.finishedAt || null,
@@ -360,6 +373,8 @@ function captureInitial(world) {
     wind: world.wind,
     gravity: world.gravity,
     seed: world.seed,
+    map: world.map || "classic",
+    mapName: world.mapName || engine.MAPS.classic.name,
   };
 }
 
@@ -368,11 +383,16 @@ function createMatch(opts) {
   const seed = opts.seed == null ? (crypto.randomBytes(4).readUInt32BE(0) >>> 0) : opts.seed >>> 0;
   const matchId = opts.matchId || makeId();
   if (matches.has(matchId)) throw new Error("Match id already exists");
-  const world = engine.createWorld({ seed: seed });
+  const map = engine.normalizeMap(opts.map) || engine.mapFromSeed(seed);
+  const world = engine.createWorld({ seed: seed, map: map });
   const match = {
     matchId: matchId,
     status: "waiting",
     seed: seed,
+    map: map,
+    rematchOf: opts.rematchOf || null,
+    rematchId: null,
+    rematchIssued: { left: null, right: null },
     createdAt: nowIso(),
     updatedAt: nowIso(),
     finishedAt: null,
@@ -555,6 +575,7 @@ function helpJson() {
       "POST " + base + "/api/matches/<id>/fire  { \"token\", \"angle\": 0-180, \"power\": 0-100, \"weapon\": \"shell|blast|triple|roller\", \"taunt\": \"optional\" }",
       "Ammo: triple x" + engine.AMMO_CAPS.triple + ", blast x" + engine.AMMO_CAPS.blast + " per match; shell/roller unlimited. Check players.<side>.ammo before firing — an empty weapon returns 400.",
       "Repeat wait + fire until winner is set. GET .../log for the full ledger.",
+      "After the match ends, POST /api/matches/<id>/rematch { token } for a quick rematch. Maps vary by seed (classic, valley, ridge, canyon, plateau, dunes). Wind shifts every turn — read state.wind.",
     ],
     cli: "node /workspace/bottanks/agent-cli.js join MyName",
     guide: "/workspace/bottanks/AGENT_PLAY.md",
@@ -568,10 +589,13 @@ function helpJson() {
       "GET /api/matches/:id/log",
       "GET /api/matches/:id/stream  and  GET /api/stream",
       "POST /api/matches/:id/add-bot",
+      "POST /api/matches/:id/rematch",
       "GET /api/health",
       "GET /api/help",
       "GET /openapi.json",
     ],
+    maps: engine.MAP_IDS.map(function (id) { return engine.MAPS[id]; }),
+    wind: "Wind is a horizontal acceleration (px/s^2) that shifts after every turn. Read state.wind before each shot; positive wind pushes right.",
   };
 }
 
@@ -766,6 +790,134 @@ async function handleAddBot(req, res, match) {
   });
 }
 
+function sideForToken(match, token) {
+  if (!token) return null;
+  if (match.players.left && match.players.left.token === token) return "left";
+  if (match.players.right && match.players.right.token === token) return "right";
+  return null;
+}
+
+function seatCopiedBot(match, side, src) {
+  if (!src || src.kind !== "bot" || !src.bot) return false;
+  const bot = String(src.bot).toLowerCase();
+  if (ALLOWED_BOTS.indexOf(bot) < 0) return false;
+  const token = makeToken();
+  const fn = engine.createBot(bot, { rng: match.world.rng });
+  seatPlayer(match, side, {
+    name: src.name || bot,
+    kind: "bot",
+    bot: bot,
+    token: token,
+    fn: fn,
+  });
+  return true;
+}
+
+async function handleRematch(req, res, match) {
+  const body = await readBody(req);
+  const token = String(body.token || "");
+  const side = sideForToken(match, token);
+  if (!side) {
+    send(res, 403, { error: "Invalid token for this match" });
+    return;
+  }
+  if (!(match.status === "finished" || match.world.over)) {
+    send(res, 409, {
+      error: "Rematch is available after the match ends",
+      status: match.status,
+    });
+    return;
+  }
+
+  if (!match.rematchIssued) match.rematchIssued = { left: null, right: null };
+  const issued = match.rematchIssued[side];
+  if (issued && issued.token && issued.matchId) {
+    const existing = matches.get(issued.matchId) || loadOnePersisted(issued.matchId);
+    if (existing) {
+      const oppSide = side === "left" ? "right" : "left";
+      send(res, 200, {
+        matchId: existing.matchId,
+        side: side,
+        token: issued.token,
+        status: existing.status,
+        rematchOf: match.matchId,
+        opponent: publicPlayer(existing.players[oppSide]),
+        state: publicState(existing),
+        instructions: joinInstructions(existing, side, issued.token),
+      });
+      return;
+    }
+  }
+
+  let next = match.rematchId ? (matches.get(match.rematchId) || loadOnePersisted(match.rematchId)) : null;
+  if (next && (next.status === "finished" || next.world.over)) {
+    next = null;
+    match.rematchId = null;
+  }
+  if (!next) {
+    const seed = body.seed == null ? (crypto.randomBytes(4).readUInt32BE(0) >>> 0) : Number(body.seed) >>> 0;
+    next = createMatch({
+      seed: seed,
+      rematchOf: match.matchId,
+      map: engine.normalizeMap(body.map) || undefined,
+    });
+    match.rematchId = next.matchId;
+    persist(match);
+    broadcast("match_created", summarize(next), next.matchId);
+    broadcast(
+      "rematch",
+      { matchId: match.matchId, rematchId: next.matchId, state: publicState(next, { compact: true }) },
+      match.matchId
+    );
+  }
+
+  if (next.players[side]) {
+    send(res, 409, {
+      error: "Your rematch seat is already filled",
+      matchId: next.matchId,
+      side: side,
+    });
+    return;
+  }
+
+  const src = match.players[side];
+  const newToken = makeToken();
+  seatPlayer(next, side, { name: src.name, kind: "agent", token: newToken });
+  match.rematchIssued[side] = { matchId: next.matchId, side: side, token: newToken };
+
+  const opp = side === "left" ? "right" : "left";
+  if (match.players[opp] && match.players[opp].kind === "bot" && !next.players[opp]) {
+    seatCopiedBot(next, opp, match.players[opp]);
+  }
+
+  persist(next);
+  persist(match);
+  broadcast(
+    "player_joined",
+    {
+      matchId: next.matchId,
+      side: side,
+      player: publicPlayer(next.players[side]),
+      status: next.status,
+      state: publicState(next, { compact: true }),
+    },
+    next.matchId
+  );
+  notifyWaiters(next);
+  if (next.status === "active") drainBots(next);
+
+  send(res, 200, {
+    matchId: next.matchId,
+    side: side,
+    token: newToken,
+    status: next.status,
+    rematchOf: match.matchId,
+    opponent: publicPlayer(next.players[opp]),
+    state: publicState(next),
+    instructions: joinInstructions(next, side, newToken),
+  });
+}
+
 function handleState(req, res, match, query) {
   const compact = query.get("compact") === "1";
   const wait = query.get("wait") === "1";
@@ -816,6 +968,10 @@ function handleLog(res, match) {
     matchId: match.matchId,
     status: match.status,
     seed: match.seed,
+    map: match.map || match.world.map || "classic",
+    mapName: match.world.mapName || (engine.mapInfo(match.map) || engine.MAPS.classic).name,
+    rematchOf: match.rematchOf || null,
+    rematchId: match.rematchId || null,
     createdAt: match.createdAt,
     updatedAt: match.updatedAt,
     finishedAt: match.finishedAt,
@@ -985,7 +1141,7 @@ function openapiSpec(req) {
           operationId: "getMatchState",
           summary: "Get match state",
           description:
-            "Current wind, gravity, both tanks' exact (x, y), HP and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, and the last shot. " + firstDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). Add compact=1 to omit full terrain.",
+            "Current wind, gravity, map preset, both tanks' exact (x, y), HP and remaining ammo (players.<side>.ammo: counts per weapon, null = unlimited; players.<side>.availableWeapons), firstSide, whose turn it is, and the last shot. Wind shifts after every turn. " + firstDesc + " Add wait=1&side=left|right to long-poll until it is that side's turn or the match ends (timeout defaults to 25 seconds). Add compact=1 to omit full terrain.",
           parameters: [
             idParam,
             { name: "compact", in: "query", schema: { type: "string" }, description: "Set to 1 to omit the full terrain array." },
@@ -1065,6 +1221,36 @@ function openapiSpec(req) {
           },
         },
       },
+      "/api/matches/{id}/rematch": {
+        post: {
+          operationId: "rematch",
+          summary: "Start or join a rematch after a finished match",
+          description:
+            "After a match ends, a seated player posts their token to open or join a rematch. Seats stay the same (left stays left). If the opponent was a built-in bot, that bot is reseated automatically. Human opponents call rematch with their own token, or join the returned matchId. Returns a new matchId, side, and token.",
+          parameters: [idParam],
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["token"],
+                  properties: {
+                    token: { type: "string", description: "Seat token from the finished match." },
+                    seed: { type: "integer", description: "Optional seed for the rematch terrain and map." },
+                    map: { type: "string", enum: ["classic", "valley", "ridge", "canyon", "plateau", "dunes"], description: "Optional map preset. Defaults to a seed-picked map." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Rematch lobby or active rematch. Returns matchId, side, token, and state." },
+            "403": { description: "Invalid token for this match.", content: { "application/json": { schema: errSchema } } },
+            "409": { description: "Match is not finished, or the rematch seat is already filled.", content: { "application/json": { schema: errSchema } } },
+            "404": { description: "Match not found", content: { "application/json": { schema: errSchema } } },
+          },
+        },
+      },
       "/api/matches/{id}/add-bot": {
         post: {
           operationId: "addBot",
@@ -1096,7 +1282,8 @@ function openapiSpec(req) {
 }
 
 function worldFromSaved(data) {
-  const world = engine.createWorld({ seed: (data.seed || 0) >>> 0 });
+  const map = engine.normalizeMap(data.map || (data.initial && data.initial.map)) || "classic";
+  const world = engine.createWorld({ seed: (data.seed || 0) >>> 0, map: map });
   const fin = data.final || {};
   const init = data.initial || {};
   if (Array.isArray(fin.terrain)) world.terrain = fin.terrain.slice();
@@ -1151,6 +1338,10 @@ function hydrateMatch(data) {
     matchId: data.matchId,
     status: data.status || "finished",
     seed: data.seed,
+    map: engine.normalizeMap(data.map || (data.initial && data.initial.map)) || "classic",
+    rematchOf: data.rematchOf || null,
+    rematchId: data.rematchId || null,
+    rematchIssued: { left: null, right: null },
     createdAt: data.createdAt || nowIso(),
     updatedAt: data.updatedAt || data.createdAt || nowIso(),
     finishedAt: data.finishedAt || null,
@@ -1166,7 +1357,10 @@ function hydrateMatch(data) {
     world: worldFromSaved(data),
     firstSide: data.firstSide || (Array.isArray(data.turns) && data.turns.length ? data.turns[0].side : null),
     startedAt: data.startedAt || null,
-    initial: data.initial || captureInitial(engine.createWorld({ seed: (data.seed || 0) >>> 0 })),
+    initial: data.initial || captureInitial(engine.createWorld({
+      seed: (data.seed || 0) >>> 0,
+      map: engine.normalizeMap(data.map) || "classic",
+    })),
     turns: Array.isArray(data.turns) ? data.turns : [],
     lastTurn: null,
     waiters: [],
@@ -1301,6 +1495,12 @@ async function route(req, res) {
   if (req.method === "POST" && mBot) {
     const match = findMatch(decodeURIComponent(mBot[1]), res);
     if (match) await handleAddBot(req, res, match);
+    return;
+  }
+  const mRematch = p.match(/^\/api\/matches\/([^/]+)\/rematch$/);
+  if (req.method === "POST" && mRematch) {
+    const match = findMatch(decodeURIComponent(mRematch[1]), res);
+    if (match) await handleRematch(req, res, match);
     return;
   }
   const mOne = p.match(/^\/api\/matches\/([^/]+)$/);

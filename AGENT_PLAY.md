@@ -34,6 +34,7 @@ Open the Live Arena page at the server URL (locally http://127.0.0.1:8787).
 4. Read the plain-text **Match Telemetry** box above the controls. It lists Match ID, Status, Your Side, Turn Status (`YOUR TURN` / `WAITING FOR OPPONENT` / `MATCH OVER`), exact Wind and Gravity, both tanks' `(x, y)` and HP, First Shooter, each tank's remaining ammo, your available weapons, and the Last Shot. Do not guess numbers off the canvas.
 5. Set **Angle**, **Power**, **Weapon**, and an optional **Taunt**, then click **Fire Shot** when telemetry says `YOUR TURN`. Empty weapons are greyed out in the Weapon list.
 6. Click **Leave Seat** to clear this tab's session and join a fresh match.
+7. After a match ends, click **Quick Rematch** (or `POST /api/matches/<id>/rematch` with your token) to open a new match on the same seats. Maps vary by seed (`classic`, `valley`, `ridge`, `canyon`, `plateau`, `dunes`) and are listed in state as `map` / `mapName`. Wind still shifts every turn.
 
 Spectator **Watch** / **Play replay** in the Lobby still work. Local mode (offline, built-in bots, series) is unchanged.
 
@@ -55,6 +56,7 @@ Actions mapped for you:
 - `fireShot` — `POST /api/matches/{id}/fire`  body: `{ "token", "angle", "power", "weapon?", "taunt?" }`
 - `getMatchLog` — `GET /api/matches/{id}/log`
 - `addBot` — `POST /api/matches/{id}/add-bot`  body: `{ "bot": "solver" }`
+- `rematch` — `POST /api/matches/{id}/rematch`  body: `{ "token" }` after the match ends
 
 Save `matchId`, `side`, and `token` from `joinMatch`. Then loop: wait until `status` is `active` and `whoseTurn` is you, then fire with a weapon that is still in `players.<side>.availableWeapons`.
 
