@@ -82,6 +82,7 @@ function startServer() {
         HOST: HOST,
         BOTTANKS_MATCH_DIR: MATCH_DIR,
         BOTTANKS_SERVER_JSON: SERVER_JSON,
+        BOTTANKS_NOTIFY_TIMEOUT_MS: "400",
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -184,7 +185,14 @@ function replayMatches(saved) {
   for (let i = 0; i < saved.turns.length; i++) {
     const t = saved.turns[i];
     if (world.side !== t.side) return "turn " + t.turnNumber + " side " + world.side + " != " + t.side;
-    const rec = engine.resolveShot(world, t.skipped ? null : { angle: t.angle, power: t.power, weapon: t.weapon }, { path: false });
+    const rec = engine.resolveShot(
+      world,
+      t.skipped ? null : { angle: t.angle, power: t.power, weapon: t.weapon },
+      { path: false, scatter: t.scatter || { angle: 0, power: 0 } }
+    );
+    if (!t.skipped && t.actualAngle != null && Math.abs(rec.actualAngle - t.actualAngle) > 1e-9) {
+      return "turn " + t.turnNumber + " actualAngle " + rec.actualAngle + " != " + t.actualAngle;
+    }
     if (Math.abs(rec.hpAfter.left - t.hpAfter.left) > 1e-9 || Math.abs(rec.hpAfter.right - t.hpAfter.right) > 1e-9) {
       return "turn " + t.turnNumber + " hp " + JSON.stringify(rec.hpAfter) + " != " + JSON.stringify(t.hpAfter);
     }
@@ -346,6 +354,15 @@ async function main() {
     if ((firstSide === "left" || firstSide === "right") && b.data.state.whoseTurn === firstSide) {
       pass("match start records random firstSide and whoseTurn", "firstSide=" + firstSide);
     } else fail("match start records random firstSide and whoseTurn", JSON.stringify(b.data.state && { f: b.data.state.firstSide, w: b.data.state.whoseTurn }));
+    const hp0 = b.data.state && b.data.state.players;
+    if (
+      hp0 && hp0.left && hp0.right &&
+      hp0.left.hp === 250 && hp0.left.maxHp === 250 &&
+      hp0.right.hp === 250 && hp0.right.maxHp === 250 &&
+      b.data.state.tankHp === 250
+    ) {
+      pass("live match starts at 250 HP", "tankHp=" + b.data.state.tankHp);
+    } else fail("live match starts at 250 HP", JSON.stringify(hp0 && { l: hp0.left, r: hp0.right, tankHp: b.data.state.tankHp }));
     const openerSide = firstSide === "right" ? "right" : "left";
     const waiterSide = openerSide === "left" ? "right" : "left";
     const sideTokens = { left: tokenA, right: tokenB };
@@ -370,18 +387,51 @@ async function main() {
     // Long-poll: the non-opener waits, the opener fires, wait returns the waiter's turn
     const waitP = request("GET", "/api/matches/" + matchId + "/state?wait=1&side=" + waiterSide + "&timeout=25", null, 30000);
     await sleep(150);
+    const fireStarted = Date.now();
     const fireA = await request("POST", "/api/matches/" + matchId + "/fire", {
       token: sideTokens[openerSide], angle: openerSide === "left" ? 50 : 130, power: 70, weapon: "shell", taunt: "Opening salvo.",
     });
     if (fireA.status !== 200) fail("opening shot by firstSide", JSON.stringify(fireA.data));
     else pass("opening shot by firstSide", openerSide + " turn " + fireA.data.turn.turnNumber + " weapon " + fireA.data.turn.weapon + " taunt " + fireA.data.turn.taunt);
+    const scatterSpec = engine.scatterSpec();
+    const openTurn = fireA.data && fireA.data.turn;
+    const scatterOk =
+      fireA.status === 200 &&
+      openTurn &&
+      openTurn.aimedAngle === openTurn.angle &&
+      openTurn.aimedPower === openTurn.power &&
+      typeof openTurn.actualAngle === "number" &&
+      typeof openTurn.actualPower === "number" &&
+      openTurn.scatter &&
+      Math.abs(openTurn.scatter.angle) <= scatterSpec.angleMax + 1e-9 &&
+      Math.abs(openTurn.scatter.power) <= scatterSpec.powerMax + 1e-9 &&
+      Math.abs(openTurn.actualAngle - openTurn.aimedAngle - openTurn.scatter.angle) < 1e-9 &&
+      Math.abs(openTurn.actualPower - openTurn.aimedPower - openTurn.scatter.power) < 1e-9;
+    if (scatterOk) {
+      pass("live fire reports aimed vs actual angle/power and bounded scatter", "aimed " + openTurn.aimedAngle + "/" + openTurn.aimedPower + " actual " + openTurn.actualAngle.toFixed(3) + "/" + openTurn.actualPower.toFixed(3));
+    } else fail("live fire reports aimed vs actual angle/power and bounded scatter", JSON.stringify(openTurn).slice(0, 400));
     const waited = await waitP;
+    const waitMs = Date.now() - fireStarted;
     if (waited.status === 200 && (waited.data.whoseTurn === waiterSide || waited.data.over)) {
       pass("long-poll wait=1 returns on turn change", "whoseTurn " + waited.data.whoseTurn + " lastTurn side " + (waited.data.lastTurn && waited.data.lastTurn.side));
     } else fail("long-poll wait=1 returns on turn change", "status " + waited.status + " " + JSON.stringify(waited.data).slice(0, 300));
+    const readyOk =
+      waited.status === 200 &&
+      waited.data.whoseTurn === waiterSide &&
+      waited.data.readyToFire === true &&
+      Array.isArray(waited.data.terrain) && waited.data.terrain.length > 10 &&
+      waited.data.lastTurn && waited.data.lastTurn.side === openerSide &&
+      typeof waited.data.wind === "number" &&
+      waited.data.players && waited.data.players[waiterSide] &&
+      waited.data.players[waiterSide].maxHp === 250 &&
+      waited.data.players[waiterSide].hp <= 250 &&
+      waited.data.players[waiterSide].ammo &&
+      waitMs < 400;
+    if (readyOk) pass("wait=1 wakeup is immediate and ready to fire", "handoff " + waitMs + "ms terrain=" + waited.data.terrain.length);
+    else fail("wait=1 wakeup is immediate and ready to fire", JSON.stringify({ waitMs: waitMs, whoseTurn: waited.data && waited.data.whoseTurn, ready: waited.data && waited.data.readyToFire, terrain: waited.data && waited.data.terrain && waited.data.terrain.length, last: waited.data && waited.data.lastTurn && waited.data.lastTurn.side }));
 
     // SSE while we finish the duel
-    const ssePromise = listenSse("/api/matches/" + matchId + "/stream", 8000);
+    const ssePromise = listenSse("/api/matches/" + matchId + "/stream", 20000);
 
     const weapons = ["blast", "triple", "roller", "shell", "blast", "shell"];
     const solvers = { left: engine.createBot("solver"), right: engine.createBot("solver") };
@@ -632,9 +682,23 @@ async function main() {
         /ammo/i.test(specAmmo) && /out_of_ammo/.test(specAmmo) && /firstSide/.test(specAmmo)) {
       pass("help and OpenAPI document ammo + firstSide", "ok");
     } else fail("help and OpenAPI document ammo + firstSide", "help.ammo=" + JSON.stringify(helpAmmo.data.ammo));
+    if (
+      helpAmmo.data.tankHp === 250 &&
+      helpAmmo.data.scatter &&
+      helpAmmo.data.scatter.angleMax === engine.CONSTANTS.SCATTER_ANGLE_MAX &&
+      /scatter/i.test(JSON.stringify(helpAmmo.data)) &&
+      /250/.test(specAmmo) &&
+      /scatter/i.test(specAmmo) &&
+      /actualAngle/.test(specAmmo)
+    ) {
+      pass("help and OpenAPI document 250 HP and shot scatter", "ok");
+    } else fail("help and OpenAPI document 250 HP and shot scatter", JSON.stringify({ hp: helpAmmo.data.tankHp, scatter: helpAmmo.data.scatter }));
     if (home.raw.indexOf("First Shooter") >= 0 && home.raw.indexOf("syncLiveWeaponSelect") >= 0 && /ammo/i.test(home.raw)) {
       pass("browser UI shows ammo + first shooter in telemetry", "markers present");
     } else fail("browser UI shows ammo + first shooter in telemetry", "missing markers");
+    if (home.raw.indexOf("250 HP") >= 0 && home.raw.indexOf("TANK_HP = 250") >= 0 && /scatter/i.test(home.raw)) {
+      pass("browser UI shows 250 HP and scatter", "markers present");
+    } else fail("browser UI shows 250 HP and scatter", "missing 250 HP or scatter markers");
     const polishMarkers = ["btnMute", "btnLiveRematch", "Quick Rematch", "hudWind", "liveAimPreview", "ghostTrail", "Sound on"];
     const missingPolish = polishMarkers.filter(function (t) { return home.raw.indexOf(t) < 0; });
     if (missingPolish.length === 0) pass("browser UI has mute, rematch, HUD, preview, and ghost trail", polishMarkers.length + " markers");
@@ -658,6 +722,113 @@ async function main() {
         pass("agent-cli log", "turns=" + cliLog.data.turnCount);
       } else fail("agent-cli log", cliLog.out.slice(0, 200));
     } else fail("agent-cli join", (cliJoin.out || "").slice(0, 400));
+
+    // ---- Fast turns: SSE + notifyUrl webhooks ----
+    const badNotify = await request("POST", "/api/join", { name: "BadHook", matchId: "m_bad_hook", notifyUrl: "ftp://example.invalid/hook" });
+    if (badNotify.status === 400 && badNotify.data.code === "invalid_notify_url") {
+      pass("invalid notifyUrl rejected with 400", badNotify.data.error);
+    } else fail("invalid notifyUrl rejected with 400", "status " + badNotify.status + " " + JSON.stringify(badNotify.data));
+
+    const hookEvents = [];
+    const hookServer = http.createServer(function (req, res) {
+      const chunks = [];
+      req.on("data", function (c) { chunks.push(c); });
+      req.on("end", function () {
+        let data = {};
+        try { data = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch (e) { data = {}; }
+        hookEvents.push({ data: data, headers: req.headers, delay: 0 });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{\"ok\":true}");
+      });
+    });
+    const HOOK_PORT = PORT + 1;
+    await new Promise(function (resolve) { hookServer.listen(HOOK_PORT, HOST, resolve); });
+    const hookUrl = "http://" + HOST + ":" + HOOK_PORT + "/turn";
+
+    const n1 = await request("POST", "/api/join", {
+      name: "HookA", matchId: "m_hook", seed: 21,
+      notifyUrl: hookUrl, notifySecret: "s3cret", notifyHeaders: { "X-Bot-Name": "HookA" },
+    });
+    const n2 = await request("POST", "/api/join", { name: "HookB", matchId: "m_hook", notifyUrl: hookUrl });
+    const nFirst = n2.data.state && n2.data.state.firstSide;
+    await sleep(80);
+    const startHook = hookEvents.filter(function (e) { return e.data.event === "your_turn" && e.data.side === nFirst; })[0];
+    if (n1.status === 201 && n2.status === 200 && startHook && startHook.data.state && startHook.data.fire && startHook.data.state.terrain) {
+      pass("notifyUrl receives your_turn when the match starts", "firstSide=" + nFirst + " events=" + hookEvents.length);
+    } else fail("notifyUrl receives your_turn when the match starts", JSON.stringify({ n1: n1.status, n2: n2.status, first: nFirst, events: hookEvents.map(function (e) { return e.data.event + ":" + e.data.side; }) }));
+
+    const sseHook = listenSse("/api/matches/m_hook/stream", 1500);
+    await sleep(60);
+    const hookTok = { left: n1.data.token, right: n2.data.token };
+    const hookOpener = nFirst === "right" ? "right" : "left";
+    const hookWaiter = hookOpener === "left" ? "right" : "left";
+    const hookFireAt = Date.now();
+    const hookFire = await request("POST", "/api/matches/m_hook/fire", Object.assign({ token: hookTok[hookOpener] }, offscreen(hookOpener, "shell")));
+    const hookFireMs = Date.now() - hookFireAt;
+    await sleep(120);
+    const afterFireHook = hookEvents.filter(function (e) { return e.data.event === "your_turn" && e.data.side === hookWaiter && e.data.lastTurn; });
+    const sseEventsHook = await sseHook;
+    const sseKinds = {};
+    sseEventsHook.forEach(function (e) { sseKinds[e.event] = (sseKinds[e.event] || 0) + 1; });
+    const sseTurn = sseEventsHook.filter(function (e) { return e.event === "your_turn" && e.data && e.data.state && e.data.whoseTurn; })[0];
+    if (hookFire.status === 200 && afterFireHook.length && hookFireMs < 400) {
+      pass("notifyUrl your_turn arrives after a shot without stalling fire", "fire " + hookFireMs + "ms hooks=" + afterFireHook.length);
+    } else fail("notifyUrl your_turn arrives after a shot without stalling fire", JSON.stringify({ status: hookFire.status, fireMs: hookFireMs, hooks: hookEvents.map(function (e) { return e.data.event + ":" + e.data.side; }) }));
+    if (sseKinds.snapshot >= 1 && sseKinds.turn >= 1 && sseKinds.your_turn >= 1 && sseTurn && sseTurn.data.state.terrain) {
+      pass("SSE stream emits turn and your_turn with ready state", JSON.stringify(sseKinds));
+    } else fail("SSE stream emits turn and your_turn with ready state", JSON.stringify(sseKinds));
+    const signed = hookEvents.filter(function (e) { return e.headers["x-bottanks-signature"]; })[0];
+    if (signed && /^sha256=/.test(signed.headers["x-bottanks-signature"]) && signed.headers["x-bot-name"] === "HookA") {
+      pass("notifySecret signs webhook and notifyHeaders are forwarded", signed.headers["x-bottanks-signature"].slice(0, 18));
+    } else fail("notifySecret signs webhook and notifyHeaders are forwarded", JSON.stringify(signed && signed.headers));
+
+    const slowServer = http.createServer(function (req, res) {
+      setTimeout(function () {
+        res.writeHead(200);
+        res.end("slow");
+      }, 2500);
+    });
+    const SLOW_PORT = PORT + 2;
+    await new Promise(function (resolve) { slowServer.listen(SLOW_PORT, HOST, resolve); });
+    const s1 = await request("POST", "/api/join", { name: "SlowA", matchId: "m_slow_hook", seed: 5, notifyUrl: "http://" + HOST + ":" + SLOW_PORT + "/slow" });
+    const s2 = await request("POST", "/api/join", { name: "SlowB", matchId: "m_slow_hook" });
+    const slowFirst = s2.data.state.firstSide;
+    const slowTok = slowFirst === "left" ? s1.data.token : s2.data.token;
+    const slowAt = Date.now();
+    const slowFire = await request("POST", "/api/matches/m_slow_hook/fire", Object.assign({ token: slowTok }, offscreen(slowFirst, "shell")));
+    const slowMs = Date.now() - slowAt;
+    if (slowFire.status === 200 && slowMs < 400) {
+      pass("slow notifyUrl does not stall fire", "fire returned in " + slowMs + "ms");
+    } else fail("slow notifyUrl does not stall fire", "status " + slowFire.status + " ms=" + slowMs);
+    await sleep(500);
+    const slowLog = await request("GET", "/api/matches/m_slow_hook/log");
+    const timedOut = slowLog.data.notifyLog && slowLog.data.notifyLog.some(function (e) { return e.ok === false && (e.error === "timeout" || e.ms >= 350); });
+    const leaked = JSON.stringify(slowLog.data).indexOf(s1.data.token) >= 0;
+    if (timedOut && !leaked) pass("notify timeout recorded without leaking tokens", "notifyLog=" + slowLog.data.notifyLog.length);
+    else fail("notify timeout recorded without leaking tokens", JSON.stringify({ timedOut: timedOut, leaked: leaked, log: slowLog.data.notifyLog }));
+
+    const dead = await request("POST", "/api/join", { name: "DeadA", matchId: "m_dead_hook", seed: 6, notifyUrl: "http://127.0.0.1:1/nope" });
+    const dead2 = await request("POST", "/api/join", { name: "DeadB", matchId: "m_dead_hook" });
+    const deadFirst = dead2.data.state.firstSide;
+    const deadTok = deadFirst === "left" ? dead.data.token : dead2.data.token;
+    const deadAt = Date.now();
+    const deadFire = await request("POST", "/api/matches/m_dead_hook/fire", Object.assign({ token: deadTok }, offscreen(deadFirst, "shell")));
+    const deadMs = Date.now() - deadAt;
+    if (dead.status === 201 && deadFire.status === 200 && deadMs < 400) {
+      pass("unreachable notifyUrl does not stall the match", "fire " + deadMs + "ms");
+    } else fail("unreachable notifyUrl does not stall the match", "join " + dead.status + " fire " + deadFire.status + " ms=" + deadMs);
+
+    try { hookServer.close(); } catch (e) { /* ignore */ }
+    try { slowServer.close(); } catch (e) { /* ignore */ }
+
+    const helpNotify = await request("GET", "/api/help");
+    const specNotify = JSON.stringify((await request("GET", "/openapi.json")).data);
+    if (helpNotify.data.notify && /notifyUrl/.test(JSON.stringify(helpNotify.data)) && /your_turn/.test(specNotify) && /notifyUrl/.test(specNotify) && /match_over/.test(specNotify)) {
+      pass("help and OpenAPI document wait handoff and notifyUrl", "ok");
+    } else fail("help and OpenAPI document wait handoff and notifyUrl", JSON.stringify(helpNotify.data.notify));
+    if (home.raw.indexOf("Fast turn playback") >= 0 && home.raw.indexOf("fastTurns") >= 0) {
+      pass("browser UI has fast turn playback", "markers present");
+    } else fail("browser UI has fast turn playback", "missing fastTurns markers");
 
     // Restart the server and make sure ammo / firstSide / whoseTurn survive reload
     try { child.kill("SIGTERM"); } catch (e) { /* ignore */ }

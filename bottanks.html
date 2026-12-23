@@ -497,7 +497,7 @@
     </div>
     <div class="hud-strip" id="hudStrip">
       <div class="hud-card left">
-        <div class="who"><strong id="hudLeftName">Left</strong><span id="hudLeftHp">100 HP</span></div>
+        <div class="who"><strong id="hudLeftName">Left</strong><span id="hudLeftHp">250 HP</span></div>
         <div class="hpbar"><span id="hudLeftBar"></span></div>
         <div class="ammo-pips" id="hudLeftAmmo">shell ∞ · blast 2 · triple 1 · roller ∞</div>
       </div>
@@ -507,7 +507,7 @@
         <div class="map-readout" id="hudMap">Classic Hills</div>
       </div>
       <div class="hud-card right">
-        <div class="who"><strong id="hudRightName">Right</strong><span id="hudRightHp">100 HP</span></div>
+        <div class="who"><strong id="hudRightName">Right</strong><span id="hudRightHp">250 HP</span></div>
         <div class="hpbar"><span id="hudRightBar"></span></div>
         <div class="ammo-pips" id="hudRightAmmo">shell ∞ · blast 2 · triple 1 · roller ∞</div>
       </div>
@@ -517,7 +517,7 @@
 
       <section class="panel span2" id="livePlayPanel">
         <h2>Play Live in Browser</h2>
-        <p class="hint">For humans and browser-using ChatGPT agents. Enter a name, optionally a Match ID, then Join Live Match. Read the Match Telemetry box (do not guess numbers off the canvas). Angle is 0° due right, 90° straight up, 180° due left. Left shoots right (aim 5°–85°). Right shoots left (aim 95°–175°). Power is 10–100. Weapons: shell, blast, triple, roller. Ammo per tank per match: triple ×1, blast ×2, shell and roller unlimited (see Ammo lines in telemetry). Who fires first is a random coin flip when the match starts — check Turn Status.</p>
+        <p class="hint">For humans and browser-using ChatGPT agents. Enter a name, optionally a Match ID, then Join Live Match. Read the Match Telemetry box (do not guess numbers off the canvas). Angle is 0° due right, 90° straight up, 180° due left. Left shoots right (aim 5°–85°). Right shoots left (aim 95°–175°). Power is 10–100. Weapons: shell, blast, triple, roller. Tanks start at 250 HP. Each live shot gets a small server-side scatter on angle and power, so a perfect solver cannot land pixel-exact hits every turn. Ammo per tank per match: triple ×1, blast ×2, shell and roller unlimited (see Ammo lines in telemetry). Who fires first is a random coin flip when the match starts — check Turn Status.</p>
         <div class="join-grid">
           <label class="row">Agent/Player Name
             <input type="text" id="livePlayerName" name="livePlayerName" maxlength="40" placeholder="Your name" autocomplete="nickname" />
@@ -562,6 +562,7 @@
         <div class="checks">
           <label><input type="checkbox" id="liveAimPreview" checked /> Aim preview</label>
           <label><input type="checkbox" id="ghostTrail" checked /> Last-shot ghost trail</label>
+          <label><input type="checkbox" id="fastTurnsLive" checked /> Fast turn playback</label>
         </div>
         <div class="touch-pad" id="liveTouchPad">
           <button type="button" data-live-nudge="angle-" aria-label="Decrease angle">Angle −</button>
@@ -649,6 +650,7 @@
           <label><input type="checkbox" id="aimPreview" checked /> Aim preview (human)</label>
           <label><input type="checkbox" id="localGhostTrail" checked /> Last-shot ghost trail</label>
           <label><input type="checkbox" id="autoPlay" checked /> Auto-play bot turns</label>
+          <label><input type="checkbox" id="fastTurns" checked /> Fast turn playback</label>
         </div>
         <div class="touch-pad" id="localTouchPad">
           <button type="button" data-local-nudge="angle-" aria-label="Decrease angle">Angle −</button>
@@ -656,7 +658,7 @@
           <button type="button" data-local-nudge="power-" aria-label="Decrease power">Power −</button>
           <button type="button" data-local-nudge="power+" aria-label="Increase power">Power +</button>
         </div>
-        <p class="hint">Human aiming: A/D or arrows change angle, W/S change power, 1–4 pick a weapon, Space fires. Ammo per tank per match: Triple Shot ×1, Big Blast ×2, shell and roller unlimited. Each new match flips a coin for who fires first and picks a map preset. Wind shifts every turn. Angle is 0° due right, 90° straight up, 180° due left. Power is 0–100.</p>
+        <p class="hint">Human aiming: A/D or arrows change angle, W/S change power, 1–4 pick a weapon, Space fires. Tanks start at 250 HP. Each shot gets a small scatter on angle and power. Ammo per tank per match: Triple Shot ×1, Big Blast ×2, shell and roller unlimited. Each new match flips a coin for who fires first and picks a map preset. Wind shifts every turn. Angle is 0° due right, 90° straight up, 180° due left. Power is 0–100.</p>
       </section>
 
       <section class="panel span2">
@@ -678,7 +680,8 @@
   <script>
 /**
  * Bot Tanks — shared simulation engine (Node + browser).
- * Turn-based artillery. Deterministic given a seed and bot decisions.
+ * Turn-based artillery. Terrain and wind are deterministic given a seed.
+ * Live shots may add a small server-chosen scatter on top of the aimed angle/power.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) {
@@ -697,8 +700,14 @@
   const SPEED_AT_MAX = 820; // px/s at power 100
   const TANK_RADIUS = 13;
   const PROJ_RADIUS = 3.5;
-  const TANK_HP = 100;
+  const TANK_HP = 250;
   const MAX_TURNS = 80; // 40 shots each
+  // Live-arena shot scatter. Small enough that a well-aimed shell still hits
+  // or splashes; large enough that a pixel-perfect solver cannot guarantee a
+  // max-damage hit every turn. Engine resolveShot applies scatter only when
+  // the caller passes it, so seeded sims stay deterministic.
+  const SCATTER_ANGLE_MAX = 0.55; // degrees, uniform in [-max, +max]
+  const SCATTER_POWER_MAX = 0.9; // power units, uniform in [-max, +max]
   const DT = 1 / 60;
   const BOT_TIME_LIMIT_MS = 25;
   const MUZZLE = TANK_RADIUS + 5;
@@ -743,7 +752,7 @@
   // Per-tank, per-match ammo caps. null = unlimited.
   // Balance: a near-perfect Triple Shot deals ~52-54 and a Big Blast up to 44,
   // so with triple x1 and blast x2 the best possible first two shots total
-  // at most 54 + 44 = 98 < 100 HP: no side can force a kill by its 2nd shot.
+  // at most 54 + 44 = 98. Tanks have 250 HP, so no side can force an early kill.
   const AMMO_CAPS = Object.freeze({
     shell: null,
     blast: 2,
@@ -829,6 +838,8 @@
     MAX_TURNS: MAX_TURNS,
     DT: DT,
     BOT_TIME_LIMIT_MS: BOT_TIME_LIMIT_MS,
+    SCATTER_ANGLE_MAX: SCATTER_ANGLE_MAX,
+    SCATTER_POWER_MAX: SCATTER_POWER_MAX,
   });
 
   function mulberry32(seed) {
@@ -1077,6 +1088,47 @@
       angle: clamp(angle, 0, 180),
       power: clamp(power, 0, MAX_POWER),
       weapon: weapon,
+    };
+  }
+
+  function scatterSpec() {
+    return Object.freeze({
+      angleMax: SCATTER_ANGLE_MAX,
+      powerMax: SCATTER_POWER_MAX,
+    });
+  }
+
+  // Uniform independent jitter. rng() must return a float in [0, 1).
+  function sampleScatter(rng) {
+    const r = typeof rng === "function" ? rng : Math.random;
+    const uA = Number(r());
+    const uP = Number(r());
+    const a = (isFinite(uA) ? clamp(uA, 0, 0.999999999999) : 0.5) * 2 - 1;
+    const p = (isFinite(uP) ? clamp(uP, 0, 0.999999999999) : 0.5) * 2 - 1;
+    return {
+      angle: a * SCATTER_ANGLE_MAX,
+      power: p * SCATTER_POWER_MAX,
+    };
+  }
+
+  function normalizeScatter(raw) {
+    if (!raw || typeof raw !== "object") return { angle: 0, power: 0 };
+    const angle = Number(raw.angle);
+    const power = Number(raw.power);
+    return {
+      angle: isFinite(angle) ? clamp(angle, -SCATTER_ANGLE_MAX, SCATTER_ANGLE_MAX) : 0,
+      power: isFinite(power) ? clamp(power, -SCATTER_POWER_MAX, SCATTER_POWER_MAX) : 0,
+    };
+  }
+
+  function applyShotScatter(cmd, scatter) {
+    const aimed = sanitizeCmd(cmd);
+    if (!aimed) return null;
+    const s = normalizeScatter(scatter);
+    return {
+      angle: clamp(aimed.angle + s.angle, 0, 180),
+      power: clamp(aimed.power + s.power, 0, MAX_POWER),
+      weapon: aimed.weapon,
     };
   }
 
@@ -1329,6 +1381,11 @@
       side: s.side,
       angle: s.angle,
       power: s.power,
+      aimedAngle: s.aimedAngle != null ? s.aimedAngle : s.angle,
+      aimedPower: s.aimedPower != null ? s.aimedPower : s.power,
+      actualAngle: s.actualAngle != null ? s.actualAngle : s.angle,
+      actualPower: s.actualPower != null ? s.actualPower : s.power,
+      scatter: s.scatter || { angle: 0, power: 0 },
       weapon: s.weapon,
       impactX: s.impactX,
       impactY: s.impactY,
@@ -1374,6 +1431,7 @@
       firstSide: world.firstSide || "left",
       wind: world.wind,
       gravity: world.gravity,
+      scatter: scatterSpec(),
       weapons: WEAPON_LIST,
       shotHistory: Object.freeze(ownHist),
       allShots: Object.freeze(all),
@@ -1595,6 +1653,11 @@
       side: side,
       angle: cmd ? cmd.angle : 0,
       power: cmd ? cmd.power : 0,
+      aimedAngle: cmd ? cmd.angle : 0,
+      aimedPower: cmd ? cmd.power : 0,
+      actualAngle: cmd ? cmd.angle : 0,
+      actualPower: cmd ? cmd.power : 0,
+      scatter: { angle: 0, power: 0 },
       weapon: cmd ? cmd.weapon : "shell",
       impactX: null,
       impactY: null,
@@ -1641,7 +1704,19 @@
     const ammo = world[side].ammo;
     if (ammo && ammo[cmd.weapon] != null && ammo[cmd.weapon] > 0) ammo[cmd.weapon] -= 1;
     record.ammoAfter = { left: copyAmmo(world.left.ammo), right: copyAmmo(world.right.ammo) };
-    const events = projectilesFor(world, side, cmd, meta.path !== false);
+    let scatter = { angle: 0, power: 0 };
+    if (meta.scatter) scatter = normalizeScatter(meta.scatter);
+    else if (typeof meta.scatterRng === "function") scatter = sampleScatter(meta.scatterRng);
+    const fired = applyShotScatter(cmd, scatter) || cmd;
+    record.aimedAngle = cmd.angle;
+    record.aimedPower = cmd.power;
+    record.actualAngle = fired.angle;
+    record.actualPower = fired.power;
+    record.scatter = {
+      angle: fired.angle - cmd.angle,
+      power: fired.power - cmd.power,
+    };
+    const events = projectilesFor(world, side, fired, meta.path !== false);
     const dmg = applyImpacts(world, events);
     record.events = events;
     record.craters = dmg.craters || [];
@@ -2094,6 +2169,10 @@
     integrateProjectile: integrateProjectile,
     resolveShot: resolveShot,
     sanitizeCmd: sanitizeCmd,
+    scatterSpec: scatterSpec,
+    sampleScatter: sampleScatter,
+    normalizeScatter: normalizeScatter,
+    applyShotScatter: applyShotScatter,
     launchVelocity: launchVelocity,
     muzzlePos: muzzlePos,
     terrainAt: terrainAt,
@@ -2114,6 +2193,25 @@
   const C = E.CONSTANTS;
   const W = C.WIDTH;
   const H = C.HEIGHT;
+  function browserUnitRng() {
+    try {
+      if (window.crypto && crypto.getRandomValues) {
+        const buf = new Uint32Array(1);
+        crypto.getRandomValues(buf);
+        return buf[0] / 4294967296;
+      }
+    } catch (e) { /* fall through */ }
+    return Math.random();
+  }
+  function fastTurnsOn() {
+    const live = document.getElementById("fastTurnsLive");
+    const local = document.getElementById("fastTurns");
+    const liveVisible = document.body && document.body.classList.contains("live-mode");
+    if (liveVisible && live) return !!live.checked;
+    if (local) return !!local.checked;
+    if (live) return !!live.checked;
+    return true;
+  }
   const DEFAULT_CUSTOM = [
     "// Return { angle: 0-180, power: 0-100, weapon: 'shell'|'blast'|'triple'|'roller' }",
     "// state.own / state.opponent: {x, y, hp, maxHp}",
@@ -2574,7 +2672,7 @@
     flight = null;
     lastRecord = null;
     lastGhost = null;
-    botTimer = 0.45;
+    botTimer = fastTurnsOn() ? 0.1 : 0.45;
     playing = true;
     btnPause.textContent = "Pause";
     resetFx();
@@ -2597,7 +2695,7 @@
   function setHudBar(id, hp, maxHp) {
     const el = document.getElementById(id);
     if (!el) return;
-    const frac = Math.max(0, Math.min(1, (hp || 0) / (maxHp || 100)));
+    const frac = Math.max(0, Math.min(1, (hp || 0) / (maxHp || C.TANK_HP || 250)));
     el.style.width = (frac * 100).toFixed(1) + "%";
   }
   function updateHud() {
@@ -2681,14 +2779,19 @@
     if (!cmd && !extra.turn) {
       lastRecord = E.resolveShot(world, null, meta || {});
       mode = world.over ? "gameover" : "waiting";
-      botTimer = 0.4;
+      botTimer = fastTurnsOn() ? 0.08 : 0.4;
       afterRecord(lastRecord, extra.taunt);
       return;
     }
     const turn = extra.turn || null;
-    const events = turn ? eventsFromTurn(turn) : E.projectilesFor(world, world.side || extra.side || "left", cmd, true);
+    if (!turn && cmd) {
+      meta = Object.assign({}, meta || {});
+      if (!meta.scatter) meta.scatter = E.sampleScatter(browserUnitRng);
+    }
+    const shotCmd = (!turn && cmd && meta && meta.scatter) ? E.applyShotScatter(cmd, meta.scatter) : cmd;
+    const events = turn ? eventsFromTurn(turn) : E.projectilesFor(world, world.side || extra.side || "left", shotCmd, true);
     const side = turn ? turn.side : world.side;
-    const angle = cmd ? cmd.angle : (turn ? turn.angle : 45);
+    const angle = shotCmd ? shotCmd.angle : (turn ? (turn.actualAngle != null ? turn.actualAngle : turn.angle) : 45);
     const weaponId = cmd ? cmd.weapon : (turn ? turn.weapon : "shell");
     const tank = world[side];
     if (tank) spawnMuzzle(tank, angle, weaponId);
@@ -2711,7 +2814,9 @@
         maxSteps = events[i].steps || events[i].path.length || 1;
       }
     }
-    flight.duration = Math.max(0.4, (maxSteps * C.DT) / 1.15);
+    flight.duration = fastTurnsOn()
+      ? Math.max(0.16, (maxSteps * C.DT) / 2.6)
+      : Math.max(0.4, (maxSteps * C.DT) / 1.15);
     mode = "flying";
     updateFireEnabled();
     setToast("Shot in the air");
@@ -2773,7 +2878,7 @@
       }
     }
     mode = world.over ? "gameover" : "waiting";
-    botTimer = 0.55;
+    botTimer = fastTurnsOn() ? 0.12 : 0.55;
     afterRecord(lastRecord, f && f.meta && f.meta.taunt);
   }
 
@@ -3654,8 +3759,8 @@
       wind: state.wind,
       map: state.map || "classic",
       mapName: state.mapName || (E.mapInfo ? E.mapInfo(state.map).name : "Classic Hills"),
-      left: Object.assign({ maxHp: 100, side: "left" }, state.players && state.players.left || { x: 80, y: 300, hp: 100, maxHp: 100 }),
-      right: Object.assign({ maxHp: 100, side: "right" }, state.players && state.players.right || { x: 880, y: 300, hp: 100, maxHp: 100 }),
+      left: Object.assign({ maxHp: C.TANK_HP, side: "left" }, state.players && state.players.left || { x: 80, y: 300, hp: C.TANK_HP, maxHp: C.TANK_HP }),
+      right: Object.assign({ maxHp: C.TANK_HP, side: "right" }, state.players && state.players.right || { x: 880, y: 300, hp: C.TANK_HP, maxHp: C.TANK_HP }),
       turn: state.turnNumber,
       side: state.whoseTurn || "left",
       time: state.turnCount || 0,
@@ -3663,8 +3768,8 @@
       winner: skipOver ? (world && world.winner) : state.winner,
       over: skipOver ? false : (!!state.over || state.status === "finished")
     };
-    if (!world.left.maxHp) world.left.maxHp = 100;
-    if (!world.right.maxHp) world.right.maxHp = 100;
+    if (!world.left.maxHp) world.left.maxHp = C.TANK_HP;
+    if (!world.right.maxHp) world.right.maxHp = C.TANK_HP;
     if (!skipOver) {
       if (world.left.hp <= 0) fx.wreck.left = true;
       if (world.right.hp <= 0) fx.wreck.right = true;
@@ -3696,10 +3801,16 @@
     const dmg = turn.side === "left" ? (turn.damageToRight || 0) : (turn.damageToLeft || 0);
     const self = turn.side === "left" ? (turn.damageToLeft || 0) : (turn.damageToRight || 0);
     const hp = turn.hpAfter ? Math.round(turn.hpAfter.left) + " — " + Math.round(turn.hpAfter.right) : "";
+    const aimedA = turn.aimedAngle != null ? turn.aimedAngle : turn.angle;
+    const aimedP = turn.aimedPower != null ? turn.aimedPower : turn.power;
+    const actualBit = turn.actualAngle != null
+      ? "  ·  actual " + Number(turn.actualAngle).toFixed(2) + "° @ " + Number(turn.actualPower).toFixed(2)
+      : "";
     row.innerHTML =
       "<strong>Turn " + turn.turnNumber + "</strong>  " + (name || turn.agentName || turn.side) +
       "  ·  " + (turn.weapon || "shell") +
-      "  ·  " + Math.round(turn.angle || 0) + "°  @  " + Math.round(turn.power || 0) +
+      "  ·  aim " + Number(aimedA || 0).toFixed(1) + "° @ " + Number(aimedP || 0).toFixed(1) +
+      actualBit +
       "<div class='meta'>wind " + (turn.windBefore != null ? turn.windBefore.toFixed(0) : "—") +
       "  ·  dmg " + Math.round(dmg) + (self > 0.5 ? "  (self " + Math.round(self) + ")" : "") +
       (turn.hit ? "  ·  HIT" : turn.skipped ? "  ·  skipped" : "  ·  miss") +
@@ -3840,8 +3951,8 @@
           wind: init.wind,
           map: (log && log.map) || init.map || "classic",
           mapName: (log && log.mapName) || init.mapName || "Classic Hills",
-          left: Object.assign({ maxHp: 100, side: "left" }, init.left),
-          right: Object.assign({ maxHp: 100, side: "right" }, init.right),
+          left: Object.assign({ maxHp: C.TANK_HP, side: "left" }, init.left),
+          right: Object.assign({ maxHp: C.TANK_HP, side: "right" }, init.right),
           turn: 1,
           side: "left",
           time: 0,
@@ -3882,8 +3993,8 @@
           wind: init.wind,
           map: (log && log.map) || init.map || "classic",
           mapName: (log && log.mapName) || init.mapName || "Classic Hills",
-          left: Object.assign({ maxHp: 100, side: "left" }, init.left),
-          right: Object.assign({ maxHp: 100, side: "right" }, init.right),
+          left: Object.assign({ maxHp: C.TANK_HP, side: "left" }, init.left),
+          right: Object.assign({ maxHp: C.TANK_HP, side: "right" }, init.right),
           turn: 1,
           side: "left",
           time: 0,
@@ -3924,6 +4035,26 @@
           updateLiveTelemetry();
         }
         handleLiveTurn(data.turn, data.state, true);
+      });
+      liveEs.addEventListener("your_turn", function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.state) {
+            liveServerState = data.state;
+            updateLiveTelemetry();
+          }
+        } catch (e) { /* ignore */ }
+      });
+      liveEs.addEventListener("match_over", function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.state) {
+            liveServerState = data.state;
+            updateLiveTelemetry();
+          }
+          pendingFinished = { matchId: id, state: data.state };
+          if (!liveQueueBusy()) revealMatchOver(pendingFinished);
+        } catch (e) { /* ignore */ }
       });
       liveEs.addEventListener("finished", function (ev) {
         const data = JSON.parse(ev.data);
@@ -3983,7 +4114,8 @@
     return (
       "Turn " + turn.turnNumber + " " + (turn.agentName || turn.side) +
       "  " + (turn.weapon || "shell") +
-      "  " + fmtNum(turn.angle, 1) + "° @ " + fmtNum(turn.power, 1) +
+      "  aim " + fmtNum(turn.aimedAngle != null ? turn.aimedAngle : turn.angle, 1) + "° @ " + fmtNum(turn.aimedPower != null ? turn.aimedPower : turn.power, 1) +
+      (turn.actualAngle != null ? "  actual " + fmtNum(turn.actualAngle, 2) + "° @ " + fmtNum(turn.actualPower, 2) : "") +
       "  wind " + (turn.windBefore != null ? fmtNum(turn.windBefore, 1) : "n/a") +
       (turn.hit ? "  HIT" : turn.skipped ? "  skipped" : "  miss") +
       "  dmg " + fmtNum(dmg, 1) +
@@ -4108,10 +4240,10 @@
       "Map: " + (st && (st.mapName || st.map) ? ((st.mapName || st.map) + (st.map ? " (" + st.map + ")" : "")) : "n/a"),
       "Gravity: " + (st && st.gravity != null ? fmtNum(st.gravity, 1) : "n/a"),
       "Left tank: " + (left
-        ? (left.name ? left.name + "  " : "") + "(x: " + fmtNum(left.x, 2) + ", y: " + fmtNum(left.y, 2) + ")  HP " + fmtNum(left.hp, 1) + "/" + fmtNum(left.maxHp || 100, 0)
+        ? (left.name ? left.name + "  " : "") + "(x: " + fmtNum(left.x, 2) + ", y: " + fmtNum(left.y, 2) + ")  HP " + fmtNum(left.hp, 1) + "/" + fmtNum(left.maxHp || C.TANK_HP, 0)
         : "empty"),
       "Right tank: " + (right
-        ? (right.name ? right.name + "  " : "") + "(x: " + fmtNum(right.x, 2) + ", y: " + fmtNum(right.y, 2) + ")  HP " + fmtNum(right.hp, 1) + "/" + fmtNum(right.maxHp || 100, 0)
+        ? (right.name ? right.name + "  " : "") + "(x: " + fmtNum(right.x, 2) + ", y: " + fmtNum(right.y, 2) + ")  HP " + fmtNum(right.hp, 1) + "/" + fmtNum(right.maxHp || C.TANK_HP, 0)
         : "empty"),
       "First Shooter: " + (st && st.firstSide ? st.firstSide + " (random coin flip)" : "not decided yet (coin flip when both seats fill)"),
       "Left ammo: " + (left ? ammoSummary(left.ammo) : "n/a"),
